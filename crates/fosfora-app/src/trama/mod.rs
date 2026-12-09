@@ -368,6 +368,7 @@ impl TramaSystem {
         profiler: crate::gpu::profiler::ProfilerHandle<'_>,
     ) {
         let mut scope = profiler.scope("trama", encoder);
+        let (profiler, encoder) = scope.split();
         let chain = node::ChainId::Master;
         let previews_on = self.canvas_open && chain == self.active_chain;
         self.executor.execute(
@@ -381,7 +382,7 @@ impl TramaSystem {
             previews_on,
             device,
             queue,
-            scope.encoder(),
+            encoder,
             profiler,
             &mut self.last_error,
         );
@@ -412,9 +413,11 @@ impl TramaSystem {
         encoder: &mut wgpu::CommandEncoder,
         profiler: crate::gpu::profiler::ProfilerHandle<'_>,
     ) {
-        // Parent timing scope: the executor's per-node scopes nest under it,
-        // so the profiler panel shows both the trama total and the split.
+        // Parent timing scope: the executor's per-node scopes open from the
+        // handle split off it, so the profiler panel shows both the trama
+        // total and the split.
         let mut scope = profiler.scope("trama", encoder);
+        let (profiler, encoder) = scope.split();
         let previews_on = self.canvas_open && chain == self.active_chain;
         self.executor.execute(
             chain,
@@ -427,7 +430,7 @@ impl TramaSystem {
             previews_on,
             device,
             queue,
-            scope.encoder(),
+            encoder,
             profiler,
             &mut self.last_error,
         );

@@ -128,11 +128,11 @@ pub(crate) fn execute_and_composite<'a>(
     encoder: &mut CommandEncoder,
     profiler: crate::gpu::profiler::ProfilerHandle<'_>,
 ) -> &'a RenderTarget {
-    // Everything below is layer work; scopes opened by layers would nest
-    // here if they ever grow their own. Chains open their own "trama" scope
-    // under it, so the profiler panel still splits the two.
+    // Everything below is layer work. From here on `profiler` opens scopes
+    // inside "layers": each layer's own scope, its chain's "trama" scope and
+    // the master chain's, so the profiler panel shows the total and the split.
     let mut layers_scope = profiler.scope("layers", encoder);
-    let encoder = layers_scope.encoder();
+    let (profiler, encoder) = layers_scope.split();
     // Headless passes None and stays chain-free until #2063.
     let mut trama = trama;
 
@@ -520,6 +520,78 @@ mod tests {
             layer.flip();
         }
         (snapshot(device, queue, &view, DIM), view)
+    }
+
+    // Run: cargo test -p fosfora-app --features profiling -- --ignored frame_scopes_nest
+    //
+    // The profiler tree of one real frame: two layers, a hue_drift chain on
+    // the first. Each layer's scope holds its passes, each chain's "trama"
+    // scope holds its nodes, and all of it sits inside "layers". Before the
+    // enclosing scopes split off a handle, every one of these was a root and
+    // the frame read `main host1 main host0 hue_drift trama layers`.
+    #[cfg(feature = "profiling")]
+    #[test]
+    #[ignore = "requires a GPU/software adapter"]
+    fn frame_scopes_nest_in_the_profiler_tree() {
+        use crate::gpu::profiler::tests::{finished_frame, shape};
+        let _guard = gpu_guard();
+        let (device, queue) = test_gpu();
+        let (mut stack, mut compositor, mut trama, mut targets) = scene(&device, &queue, 2);
+
+        stack.ensure_chain(0).expect("a slot is free");
+        {
+            let hue = trama
+                .registry
+                .get(&EffectId("hue_drift".into()))
+                .expect("hue_drift ships");
+            let (hue_id, hue_params) = (hue.id.clone(), hue.params.clone());
+            let graph = &mut stack.layers[0].chain.as_deref_mut().unwrap().graph;
+            let ci = graph.add_node(NodeKind::ChainInput, 0, &[]);
+            let out = graph.output_node();
+            let h = graph.add_node(NodeKind::Effect { effect: hue_id }, 1, &hue_params);
+            graph.connect(ci, h, 0).unwrap();
+            graph.connect(h, out, 0).unwrap();
+        }
+
+        let mut profiler =
+            wgpu_profiler::GpuProfiler::new(&device, wgpu_profiler::GpuProfilerSettings::default())
+                .unwrap();
+        device.push_error_scope(wgpu::ErrorFilter::Validation);
+
+        // The frame, as `frame_tapped` drives it, with a profiler attached.
+        let template = stack.layers[0]
+            .as_effect()
+            .map(|e| e.uniforms)
+            .unwrap_or_else(crate::gpu::ShaderUniforms::zeroed);
+        trama.update(
+            &mut stack,
+            1.0 / 60.0,
+            &template,
+            &crate::audio::features::AudioFeatures::default(),
+            &[],
+        );
+        let master_live = trama.master_live();
+        targets.sync(&device, &stack, master_live, |c| trama.drop_chain(c));
+        let mut encoder = device.create_command_encoder(&Default::default());
+        execute_and_composite(
+            &stack,
+            &mut compositor,
+            Some(&mut trama),
+            &targets,
+            None,
+            &device,
+            &queue,
+            &mut encoder,
+            crate::gpu::profiler::ProfilerHandle::some(&profiler),
+        );
+        let tree = finished_frame(&mut profiler, &device, &queue, encoder);
+
+        let err = pollster::block_on(device.pop_error_scope());
+        assert!(err.is_none(), "validation error: {err:?}");
+        assert_eq!(
+            shape(&tree),
+            "layers(host1(main) host0(main) trama(hue_drift))"
+        );
     }
 
     // Run: cargo test -p fosfora-app -- --ignored chain_post_processes_its_own_layer

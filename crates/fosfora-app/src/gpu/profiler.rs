@@ -210,10 +210,17 @@ fn flatten_results(
 /// closes when the returned guard drops; encode through the guard's
 /// [`ProfilerScope::encoder`]. Without the `profiling` feature (or with a
 /// [`ProfilerHandle::none`] handle) this is a free passthrough.
+///
+/// A handle also remembers which scope it was taken from. One made by
+/// [`ProfilerHandle::some`] opens top-level scopes. One returned by
+/// [`ProfilerScope::split`] opens scopes inside that scope.
 #[derive(Clone, Copy)]
 pub struct ProfilerHandle<'a> {
     #[cfg(feature = "profiling")]
     inner: Option<&'a GpuProfiler>,
+    /// The query new scopes are children of. `None` means top-level.
+    #[cfg(feature = "profiling")]
+    parent: Option<&'a wgpu_profiler::GpuProfilerQuery>,
     #[cfg(not(feature = "profiling"))]
     _marker: std::marker::PhantomData<&'a ()>,
 }
@@ -224,6 +231,8 @@ impl<'a> ProfilerHandle<'a> {
         Self {
             #[cfg(feature = "profiling")]
             inner: None,
+            #[cfg(feature = "profiling")]
+            parent: None,
             #[cfg(not(feature = "profiling"))]
             _marker: std::marker::PhantomData,
         }
@@ -233,18 +242,23 @@ impl<'a> ProfilerHandle<'a> {
     pub fn some(profiler: &'a GpuProfiler) -> Self {
         Self {
             inner: Some(profiler),
+            parent: None,
         }
     }
 
-    /// Open a timing scope on `encoder`. Scopes opened while another is alive
-    /// do NOT nest under it: wgpu-profiler only nests a scope created from its
-    /// parent `Scope`, and every scope here is created from the profiler, so
-    /// they all come back top-level, in the order they CLOSED — children before
-    /// the scope that encloses them (measured: `… | trama | layers`). An
-    /// enclosing scope's time still includes what ran inside it. Label
-    /// allocation only happens when a profiler is
-    /// actually attached, so I8's steady-state clause is untouched in
-    /// ordinary builds.
+    /// Open a timing scope on `encoder`, as a child of the scope this handle
+    /// was split from, or top-level for a handle from [`ProfilerHandle::some`].
+    ///
+    /// Being open at the same time is not what nests two scopes. wgpu-profiler
+    /// makes every query a root unless it is told its parent, so a scope that
+    /// should enclose others hands out its own handle through
+    /// [`ProfilerScope::split`], and those others open from that handle. A
+    /// scope opened from the outer handle instead comes back top-level, listed
+    /// before the scope it ran inside, because roots are listed in the order
+    /// they closed.
+    ///
+    /// Label allocation only happens when a profiler is actually attached, so
+    /// I8's steady-state clause is untouched in ordinary builds.
     pub fn scope<'e>(&self, label: &str, encoder: &'e mut wgpu::CommandEncoder) -> ProfilerScope<'e>
     where
         'a: 'e,
@@ -252,10 +266,20 @@ impl<'a> ProfilerHandle<'a> {
         #[cfg(feature = "profiling")]
         {
             match self.inner {
-                Some(p) => ProfilerScope {
-                    scope: Some(p.scope(label, encoder)),
-                    raw: None,
-                },
+                Some(p) => {
+                    // `GpuProfiler::scope` always opens a root. This is the
+                    // by-hand form from wgpu-profiler's demo: begin the query,
+                    // name its parent, and let `Scope` end it on drop.
+                    let query = p.begin_query(label, encoder).with_parent(self.parent);
+                    ProfilerScope {
+                        scope: Some(wgpu_profiler::Scope {
+                            profiler: p,
+                            recorder: encoder,
+                            scope: Some(query),
+                        }),
+                        raw: None,
+                    }
+                }
                 None => ProfilerScope {
                     scope: None,
                     raw: Some(encoder),
@@ -295,10 +319,36 @@ impl ProfilerScope<'_> {
             self.raw
         }
     }
+
+    /// The encoder, and a handle whose scopes open inside this one. Use it in
+    /// place of [`Self::encoder`] when the work recorded here opens timing
+    /// scopes of its own, and pass both down.
+    pub fn split(&mut self) -> (ProfilerHandle<'_>, &mut wgpu::CommandEncoder) {
+        #[cfg(feature = "profiling")]
+        {
+            match self.scope.as_mut() {
+                Some(s) => (
+                    ProfilerHandle {
+                        inner: Some(s.profiler),
+                        parent: s.scope.as_ref(),
+                    },
+                    &mut *s.recorder,
+                ),
+                None => (
+                    ProfilerHandle::none(),
+                    self.raw.as_deref_mut().expect("scope or raw, always one"),
+                ),
+            }
+        }
+        #[cfg(not(feature = "profiling"))]
+        {
+            (ProfilerHandle::none(), &mut *self.raw)
+        }
+    }
 }
 
 #[cfg(all(test, feature = "profiling"))]
-mod tests {
+pub(crate) mod tests {
     use super::TimingWindow;
 
     fn reading(key: &str, ms: f64) -> (String, String, f64) {
@@ -340,5 +390,85 @@ mod tests {
         );
         assert_eq!(w.frames, 0, "publishing starts a fresh window");
         assert!(w.rows.is_empty());
+    }
+
+    /// Submit `encoder` and return the profiler's tree for that frame.
+    pub(crate) fn finished_frame(
+        profiler: &mut wgpu_profiler::GpuProfiler,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        mut encoder: wgpu::CommandEncoder,
+    ) -> Vec<wgpu_profiler::GpuTimerQueryResult> {
+        profiler.resolve_queries(&mut encoder);
+        queue.submit([encoder.finish()]);
+        profiler.end_frame().expect("every scope closed");
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            })
+            .unwrap();
+        profiler
+            .process_finished_frame(queue.get_timestamp_period())
+            .expect("the frame is finished")
+    }
+
+    /// The tree as `outer(inner inner2(leaf)) other`, labels only.
+    pub(crate) fn shape(results: &[wgpu_profiler::GpuTimerQueryResult]) -> String {
+        results
+            .iter()
+            .map(|r| {
+                if r.nested_queries.is_empty() {
+                    r.label.clone()
+                } else {
+                    format!("{}({})", r.label, shape(&r.nested_queries))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    // Run: cargo test -p fosfora-app --features profiling -- --ignored scopes_nest
+    //
+    // A scope opened from the handle its parent split off comes back inside
+    // that parent, to any depth, and siblings keep the order they ran in.
+    // Before `split` existed every scope was a root and this frame read
+    // `leaf inner second outer after`. The shared probe device has no
+    // timestamp features, so the tree carries no times; the tree is built the
+    // same way with or without them.
+    #[test]
+    #[ignore = "requires a GPU/software adapter"]
+    fn scopes_nest_under_the_scope_they_were_split_from() {
+        use crate::gpu::test_gpu::{gpu_guard, test_gpu};
+        let _guard = gpu_guard();
+        let (device, queue) = test_gpu();
+        let mut profiler =
+            wgpu_profiler::GpuProfiler::new(&device, wgpu_profiler::GpuProfilerSettings::default())
+                .unwrap();
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let root = super::ProfilerHandle::some(&profiler);
+            {
+                let mut outer = root.scope("outer", &mut encoder);
+                let (in_outer, enc) = outer.split();
+                {
+                    let mut inner = in_outer.scope("inner", enc);
+                    let (in_inner, enc) = inner.split();
+                    drop(in_inner.scope("leaf", enc));
+                }
+                drop(in_outer.scope("second", enc));
+            }
+            drop(root.scope("after", &mut encoder));
+        }
+        let tree = finished_frame(&mut profiler, &device, &queue, encoder);
+        assert_eq!(shape(&tree), "outer(inner(leaf) second) after");
+        assert_eq!(tree.len(), 2, "only the two top-level scopes are roots");
+        assert_eq!(tree[0].label, "outer");
+        let nested: Vec<&str> = tree[0]
+            .nested_queries
+            .iter()
+            .map(|r| r.label.as_str())
+            .collect();
+        assert_eq!(nested, ["inner", "second"]);
     }
 }
