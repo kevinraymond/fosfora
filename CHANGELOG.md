@@ -5,6 +5,11 @@
 
 ## Unreleased
 
+### Fixed
+- **Switching the camera backend no longer drops network streams.** Changing between the native and FFmpeg backends stopped every live stream along with the cameras, and a connected sender had to reconnect, about 6 seconds.
+- **Two network streams with the same name no longer share a status light.** Both showed the first stream's light and words on the settings page and in the web remote, though only the first is opened. The second now shows as not listening.
+- **The web remote reads the whole request before answering.** A request that arrived in more than one piece was answered from the first piece alone, which could send it to the wrong page or cut the connection.
+
 ### Security
 - **`url` and `serde_json` updated (RUSTSEC-2026-0592, RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659).** The advisories cover a stack overflow on nested `blob:` URLs and three JSON parsing faults, one of them a stack overflow on deeply nested untrusted input. `url` goes to 2.5.9 and `serde_json` to 1.0.157.
 
