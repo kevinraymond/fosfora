@@ -77,11 +77,6 @@ impl<'a> ParamRow<'a> {
         self.logarithmic = on;
         self
     }
-    #[allow(dead_code)] // part of the row vocabulary; no caller needs it yet
-    pub fn hide_value(mut self) -> Self {
-        self.show_value = false;
-        self
-    }
 
     pub fn enabled(mut self, on: bool) -> Self {
         self.enabled = on;

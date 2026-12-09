@@ -1,5 +1,5 @@
 use crate::ui::theme::tokens::SMALL_SIZE;
-use egui::{Color32, Pos2, RichText, Ui};
+use egui::{Color32, Pos2, Ui};
 
 use crate::bindings::sources::SourceSnapshot;
 use crate::bindings::types::*;
@@ -829,40 +829,6 @@ pub fn source_color(source: &str) -> Color32 {
     }
 }
 
-#[allow(dead_code)]
-pub fn source_badge_info(source: &str) -> (&'static str, Color32) {
-    if source.starts_with("audio.") {
-        ("AUD", AUDIO_COLOR)
-    } else if source.starts_with("midi.") {
-        ("MID", MIDI_COLOR)
-    } else if source.starts_with("osc.") {
-        ("OSC", OSC_COLOR)
-    } else if source.starts_with("ws.") {
-        ("WS", WS_COLOR)
-    } else if source.starts_with(crate::bindings::lfo::PREFIX) {
-        ("LFO", LFO_COLOR)
-    } else {
-        ("---", Color32::GRAY)
-    }
-}
-
-#[allow(dead_code)]
-pub fn draw_source_badge(ui: &mut Ui, source: &str) {
-    let (abbrev, color) = source_badge_info(source);
-    ui.add(
-        egui::Button::new(
-            RichText::new(abbrev)
-                .size(SMALL_SIZE)
-                .color(Color32::WHITE)
-                .strong(),
-        )
-        .fill(color.linear_multiply(0.7))
-        .corner_radius(3.0)
-        .min_size(egui::vec2(0.0, 12.0))
-        .sense(egui::Sense::hover()),
-    );
-}
-
 // ---------------------------------------------------------------------------
 // Inline bar helper
 // ---------------------------------------------------------------------------
@@ -887,27 +853,6 @@ pub fn draw_inline_bar(
 // ---------------------------------------------------------------------------
 // Display label helpers
 // ---------------------------------------------------------------------------
-
-#[allow(dead_code)]
-pub fn transform_short_label(t: &TransformDef) -> String {
-    match t {
-        TransformDef::Smooth { factor } => format!("smooth({factor:.1})"),
-        TransformDef::Remap {
-            in_lo,
-            in_hi,
-            out_lo,
-            out_hi,
-        } => format!("remap({in_lo:.1}\u{2013}{in_hi:.1}\u{2192}{out_lo:.1}\u{2013}{out_hi:.1})"),
-        TransformDef::Quantize { steps } => format!("quantize({steps})"),
-        TransformDef::Gate { threshold } => format!("gate({threshold:.1})"),
-        TransformDef::Scale { factor } => format!("scale({factor:.1})"),
-        TransformDef::Offset { value } => format!("offset({value:.1})"),
-        TransformDef::Clamp { lo, hi } => format!("clamp({lo:.1}\u{2013}{hi:.1})"),
-        TransformDef::Deadzone { lo, hi } => format!("dz({lo:.1}\u{2013}{hi:.1})"),
-        TransformDef::Curve { curve_type } => format!("curve({curve_type})"),
-        TransformDef::Invert => "invert".into(),
-    }
-}
 
 pub fn make_display_name(source: &str, target: &BindingTarget) -> String {
     let src = if source.starts_with("audio.") {

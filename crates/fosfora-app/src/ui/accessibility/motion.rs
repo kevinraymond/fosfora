@@ -16,10 +16,6 @@ impl ReducedMotion {
     pub fn should_reduce(&self) -> bool {
         self.user_override.unwrap_or(self.enabled)
     }
-
-    pub fn set_override(&mut self, value: Option<bool>) {
-        self.user_override = value;
-    }
 }
 
 #[cfg(target_os = "linux")]
