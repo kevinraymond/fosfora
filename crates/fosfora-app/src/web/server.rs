@@ -63,6 +63,29 @@ pub(crate) fn spawn_accept_loop(
     shutdown: Arc<AtomicBool>,
 ) -> anyhow::Result<JoinHandle<()>> {
     let listener = bind_listener(port, lan)?;
+    accept_loop_on(
+        listener,
+        lan,
+        access_key,
+        inbound_tx,
+        clients,
+        latest_state,
+        shutdown,
+    )
+}
+
+/// [`spawn_accept_loop`] on a listener that is already bound. The tests bind
+/// port 0 and hand the listener over: learning a free port, releasing it and
+/// binding it again leaves a moment in which another test can take it.
+fn accept_loop_on(
+    listener: TcpListener,
+    lan: bool,
+    access_key: String,
+    inbound_tx: DropOldestSender<WsInMessage>,
+    clients: Arc<Mutex<Vec<Sender<String>>>>,
+    latest_state: Arc<Mutex<String>>,
+    shutdown: Arc<AtomicBool>,
+) -> anyhow::Result<JoinHandle<()>> {
     log::info!(
         "Web control server listening on http://{}",
         listener.local_addr()?
@@ -166,14 +189,12 @@ fn handle_connection(
     shutdown: &Arc<AtomicBool>,
     client_counter: &Arc<AtomicUsize>,
 ) {
-    // Peek at the first bytes to determine if this is a WebSocket upgrade or plain HTTP
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-
+    // Read the request head to determine if this is a WebSocket upgrade or plain HTTP
     let mut buf = [0u8; 4096];
-    let n = match stream.read(&mut buf) {
-        Ok(n) if n > 0 => n,
-        _ => return,
-    };
+    let n = read_request_head(&mut stream, &mut buf, REQUEST_WAIT);
+    if n == 0 {
+        return;
+    }
 
     let request = String::from_utf8_lossy(&buf[..n]);
 
@@ -225,6 +246,39 @@ fn handle_connection(
         // Plain HTTP — serve the control surface HTML
         serve_http(&mut stream, &request);
     }
+}
+
+/// How long a connection may take to send its request head.
+const REQUEST_WAIT: Duration = Duration::from_secs(5);
+
+/// Read a request head into `buf` and return its length: up to the blank
+/// line that ends it, a full `buf`, the client closing, or `wait` running
+/// out, whichever is first.
+///
+/// One `read` returns what has arrived so far, which need not be the whole
+/// request: a client may write it in pieces and TCP may split it anyway.
+/// Answering the first piece routes by half a request line and closes the
+/// socket under a client that is still writing.
+fn read_request_head(stream: &mut TcpStream, buf: &mut [u8], wait: Duration) -> usize {
+    let deadline = std::time::Instant::now() + wait;
+    let mut n = 0;
+    while n < buf.len() {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
+            break;
+        }
+        match stream.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(read) => n += read,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+        let head = &buf[..n];
+        if head.windows(4).any(|w| w == b"\r\n\r\n") || head.windows(2).any(|w| w == b"\n\n") {
+            break;
+        }
+    }
+    n
 }
 
 /// Value of the first `name:` header in a raw request, trimmed; case-insensitive.
@@ -562,16 +616,20 @@ mod tests {
 
     /// A running loopback server on a free port, plus its shutdown flag.
     fn running_server() -> (u16, Arc<AtomicBool>, JoinHandle<()>) {
-        let port = bind_listener(0, false)
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        running_server_on(false)
+    }
+
+    /// The same, loopback only or open to the network. The listener bound to
+    /// port 0 is the one the server accepts on, so the port is never free
+    /// for another test to take.
+    fn running_server_on(lan: bool) -> (u16, Arc<AtomicBool>, JoinHandle<()>) {
+        let listener = bind_listener(0, lan).unwrap();
+        let port = listener.local_addr().unwrap().port();
         let (tx, _rx) = crate::inbound::bounded(1);
         let shutdown = Arc::new(AtomicBool::new(false));
-        let handle = spawn_accept_loop(
-            port,
-            false,
+        let handle = accept_loop_on(
+            listener,
+            lan,
             KEY.to_string(),
             tx,
             Arc::new(Mutex::new(Vec::new())),
@@ -580,6 +638,14 @@ mod tests {
         )
         .unwrap();
         (port, shutdown, handle)
+    }
+
+    /// Two ends of one loopback connection: (client, server).
+    fn socket_pair() -> (TcpStream, TcpStream) {
+        let listener = bind_listener(0, false).unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        (client, server)
     }
 
     /// Response head of one plain HTTP request.
@@ -648,23 +714,7 @@ mod tests {
     fn accept_loop_refuses_a_foreign_origin() {
         use tungstenite::client::IntoClientRequest;
 
-        let port = bind_listener(0, false)
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let (tx, _rx) = crate::inbound::bounded(1);
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let handle = spawn_accept_loop(
-            port,
-            false,
-            KEY.to_string(),
-            tx,
-            Arc::new(Mutex::new(Vec::new())),
-            Arc::new(Mutex::new(String::new())),
-            shutdown.clone(),
-        )
-        .unwrap();
+        let (port, shutdown, handle) = running_server();
         let url = format!("ws://127.0.0.1:{port}/");
 
         let bridge = tungstenite::connect(url.as_str());
@@ -682,6 +732,57 @@ mod tests {
         shutdown.store(true, Ordering::Relaxed);
         handle.join().unwrap();
     }
+    /// A request reaches the server in as many pieces as the client and the
+    /// network make of it. The server answered the first piece and closed, so
+    /// a client still writing got a broken pipe, and `http_get` writes its
+    /// request in five pieces (#3718).
+    #[test]
+    fn a_request_arriving_in_pieces_is_read_whole() {
+        let (port, shutdown, handle) = running_server();
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        for piece in ["GET /hea", "lth HTTP/1.1\r\nHost: 127.0.0.1", "\r\n\r\n"] {
+            s.write_all(piece.as_bytes()).unwrap();
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        let mut resp = String::new();
+        let _ = s.read_to_string(&mut resp);
+        assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
+        assert!(resp.ends_with(r#"{"status":"ok"}"#), "{resp}");
+
+        shutdown.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
+    }
+
+    /// A request head that never ends is answered from what arrived, once
+    /// the wait for the rest is over, and does not hold its thread longer.
+    #[test]
+    fn an_unfinished_request_is_answered_when_the_wait_ends() {
+        let (mut client, mut server) = socket_pair();
+        client.write_all(b"GET /health HTTP/1.1\r\n").unwrap();
+        let mut buf = [0u8; 4096];
+        let start = std::time::Instant::now();
+        let n = read_request_head(&mut server, &mut buf, Duration::from_millis(300));
+        assert_eq!(&buf[..n], b"GET /health HTTP/1.1\r\n");
+        let waited = start.elapsed();
+        assert!(waited >= Duration::from_millis(250), "{waited:?}");
+        assert!(waited < Duration::from_secs(2), "{waited:?}");
+
+        // Whole in one piece: no wait.
+        client.write_all(b"Host: x\r\n\r\n").unwrap();
+        let start = std::time::Instant::now();
+        let n = read_request_head(&mut server, &mut buf, Duration::from_secs(5));
+        assert_eq!(&buf[..n], b"Host: x\r\n\r\n");
+        assert!(start.elapsed() < Duration::from_secs(1));
+
+        // A client that hangs up sent nothing more.
+        drop(client);
+        assert_eq!(
+            read_request_head(&mut server, &mut buf, Duration::from_secs(5)),
+            0
+        );
+    }
+
     /// The network link (`/?key=…`) serves the page instead of redirecting to
     /// `/`, which would drop the key before the page's script could read it.
     #[test]
@@ -701,19 +802,7 @@ mod tests {
     fn accept_loop_checks_the_access_key() {
         use tungstenite::client::IntoClientRequest;
 
-        let port = bind_listener(0, true).unwrap().local_addr().unwrap().port();
-        let (tx, _rx) = crate::inbound::bounded(1);
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let handle = spawn_accept_loop(
-            port,
-            true,
-            KEY.to_string(),
-            tx,
-            Arc::new(Mutex::new(Vec::new())),
-            Arc::new(Mutex::new(String::new())),
-            shutdown.clone(),
-        )
-        .unwrap();
+        let (port, shutdown, handle) = running_server_on(true);
         let request = |query: &str| {
             let mut req = format!("ws://127.0.0.1:{port}/bind{query}")
                 .into_client_request()
