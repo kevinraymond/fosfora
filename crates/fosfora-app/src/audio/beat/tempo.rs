@@ -791,32 +791,26 @@ impl TempoEstimator {
     }
 
     fn compute_tempo(&mut self) -> (f64, f64, f64) {
-        let mut acf = std::mem::take(&mut self.acf);
-        let result = self.compute_tempo_with(&mut acf);
-        self.acf = acf;
-        result
-    }
-
-    fn compute_tempo_with(&mut self, acf: &mut AcfScratch) -> (f64, f64, f64) {
-        self.onset_history.copy_values_into(&mut acf.history);
-        self.compute_tempo_on(acf)
+        self.onset_history.copy_values_into(&mut self.acf.history);
+        self.compute_tempo_on()
     }
 
     /// #4250: the same selection (peaks x ratios x comb x prior) over the activation
     /// history.
     fn compute_tempo_activation(&mut self) -> (f64, f64, f64) {
-        let mut acf = std::mem::take(&mut self.acf);
-        self.act_history.copy_values_into(&mut acf.history);
-        let result = self.compute_tempo_on(&mut acf);
-        self.acf = acf;
-        result
+        self.act_history.copy_values_into(&mut self.acf.history);
+        self.compute_tempo_on()
     }
 
-    /// One ACF tempo estimate over whatever `acf.history` holds.
-    fn compute_tempo_on(&mut self, acf: &mut AcfScratch) -> (f64, f64, f64) {
+    /// One ACF tempo estimate over whatever `self.acf.history` holds.
+    ///
+    /// The scratch stays in `self.acf` throughout and each buffer is borrowed as its own
+    /// field, so nothing here can find it emptied (#5477). A `&self` call is fine while
+    /// the buffers are only read.
+    fn compute_tempo_on(&mut self) -> (f64, f64, f64) {
         // #4153: an early return leaves the ACF fields at zero, not stale.
         self.last_debug = TempoDebug::default();
-        let history = &acf.history;
+        let history = &self.acf.history;
         let n = history.len();
 
         // Convert BPM range to lag range (frames)
@@ -833,7 +827,7 @@ impl TempoEstimator {
         // subharmonics, reducing octave ambiguity.
         // Mean-subtract to remove DC offset — critical for autocorrelation contrast.
         let mean = history.iter().sum::<f64>() / n as f64;
-        let buffer = &mut acf.fft_buf;
+        let buffer = &mut self.acf.fft_buf;
         buffer.clear();
         buffer.extend(history.iter().map(|&v| Complex::new(v - mean, 0.0)));
         buffer.resize(self.fft_size, Complex::new(0.0, 0.0));
@@ -841,10 +835,12 @@ impl TempoEstimator {
             .fft_forward
             .get_inplace_scratch_len()
             .max(self.fft_inverse.get_inplace_scratch_len());
-        acf.fft_scratch.resize(scratch_len, Complex::new(0.0, 0.0));
+        self.acf
+            .fft_scratch
+            .resize(scratch_len, Complex::new(0.0, 0.0));
 
         self.fft_forward
-            .process_with_scratch(buffer, &mut acf.fft_scratch);
+            .process_with_scratch(buffer, &mut self.acf.fft_scratch);
 
         // Power spectrum |X|^2 — standard autocorrelation (Wiener-Khinchin)
         for c in buffer.iter_mut() {
@@ -853,7 +849,7 @@ impl TempoEstimator {
         }
 
         self.fft_inverse
-            .process_with_scratch(buffer, &mut acf.fft_scratch);
+            .process_with_scratch(buffer, &mut self.acf.fft_scratch);
 
         // Normalize by fft_size (rustfft doesn't normalize) and by zero-lag
         let scale = 1.0 / self.fft_size as f64;
@@ -870,7 +866,7 @@ impl TempoEstimator {
         // history). Divide it out; clamp the factor so the noisy far tail (few
         // products per bin) cannot explode.
         let acr_len = (4 * max_lag + 1).min(n).min(self.fft_size);
-        let autocorr = &mut acf.autocorr;
+        let autocorr = &mut self.acf.autocorr;
         autocorr.clear();
         autocorr.extend(
             buffer[..acr_len]
@@ -878,7 +874,7 @@ impl TempoEstimator {
                 .enumerate()
                 .map(|(lag, c)| (c.re * scale / zero_lag) * (n as f64 / (n - lag) as f64).min(4.0)),
         );
-        let autocorr = &*autocorr;
+        let autocorr = &self.acf.autocorr;
         let acr_max = autocorr.len() - 1;
 
         // Q2: candidates live in CONTINUOUS lag from here on. Adjacent-bin
@@ -888,7 +884,7 @@ impl TempoEstimator {
         // max, so refine each ACF peak at its own bin, then project metrical
         // ratios in float.
         let range_end = max_lag.min(acr_max.saturating_sub(1));
-        let peaks = &mut acf.peaks; // (refined lag, refined height)
+        let peaks = &mut self.acf.peaks; // (refined lag, refined height)
         peaks.clear();
         for lag in min_lag.max(1)..=range_end {
             let (alpha, beta, gamma) = (autocorr[lag - 1], autocorr[lag], autocorr[lag + 1]);
@@ -911,6 +907,7 @@ impl TempoEstimator {
         if peaks.is_empty() {
             return (0.0, 0.0, 0.0);
         }
+        let peaks = &self.acf.peaks;
 
         // Metrical ratios: 1:3 and 1:4 are needed because a peak can land on the
         // 3rd or 4th subharmonic; without them the projection can only step to
@@ -934,7 +931,7 @@ impl TempoEstimator {
         let max_lag_f = 60.0 / (self.bpm_range.0 as f64 * self.frame_time);
 
         let mut best: Option<(f64, f64, f64)> = None; // (lag, weighted score, comb)
-        for &(peak_lag, _) in peaks.iter() {
+        for &(peak_lag, _) in peaks {
             for &(num, den) in &ratios {
                 let cand = peak_lag * num / den;
                 if cand < min_lag_f || cand > max_lag_f {
@@ -959,7 +956,7 @@ impl TempoEstimator {
         // floor across the candidate range.
         let confidence = {
             let range_end = max_lag.min(acr_max);
-            let floor = &mut acf.floor;
+            let floor = &mut self.acf.floor;
             floor.clear();
             floor.extend_from_slice(&autocorr[min_lag..=range_end]);
             let mid = floor.len() / 2;
