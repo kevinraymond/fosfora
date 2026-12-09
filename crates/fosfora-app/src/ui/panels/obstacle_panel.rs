@@ -27,7 +27,9 @@ pub struct ObstacleInfo {
     /// Download progress percentage (0-100), or None if not downloading.
     pub depth_downloading: Option<u8>,
     pub depth_download_error: Option<String>,
-    pub webcam_devices: Vec<(u32, String)>,
+    /// The app's camera list, shared, not copied: this struct is rebuilt
+    /// every frame.
+    pub webcam_devices: std::sync::Arc<[(u32, String)]>,
     pub webcam_device_index: u32,
     // Obstacle water accumulation (#1851)
     pub water_enabled: bool,
@@ -165,7 +167,7 @@ pub fn draw_obstacle_panel(ui: &mut Ui, info: &ObstacleInfo) {
                 .selected_text(RichText::new(selected_name).size(SMALL_SIZE))
                 .width(ui.available_width() - 4.0)
                 .show_ui(ui, |ui| {
-                    for (idx, name) in &info.webcam_devices {
+                    for (idx, name) in info.webcam_devices.iter() {
                         let selected = *idx == info.webcam_device_index;
                         if ui
                             .selectable_label(selected, RichText::new(name).size(SMALL_SIZE))

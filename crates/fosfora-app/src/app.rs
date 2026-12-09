@@ -76,7 +76,7 @@ fn resolve_default_webcam(
 fn list_webcam_devices(
     use_ffmpeg: bool,
     streams: &[crate::settings::RtmpStream],
-) -> (Vec<(u32, String)>, Vec<String>) {
+) -> (Arc<[(u32, String)]>, Vec<String>) {
     let mut devices = if use_ffmpeg {
         crate::media::webcam_ffmpeg::list_devices().unwrap_or_default()
     } else {
@@ -93,7 +93,7 @@ fn list_webcam_devices(
         .max()
         .unwrap_or(0);
     devices.extend((first_free..).zip(stream_names.iter().cloned()));
-    (devices, stream_names)
+    (devices.into(), stream_names)
 }
 
 pub struct App {
@@ -261,8 +261,10 @@ pub struct App {
     /// shows that camera.
     #[cfg(feature = "webcam")]
     pub webcam_captures: Vec<WebcamBackend>,
+    /// Shared with the panels that list the cameras, which read it every
+    /// frame. It only changes on a refresh.
     #[cfg(feature = "webcam")]
-    pub webcam_devices: Vec<(u32, String)>,
+    pub webcam_devices: Arc<[(u32, String)]>,
     /// The entries of `webcam_devices` that are network streams.
     #[cfg(feature = "webcam")]
     webcam_stream_names: Vec<String>,
@@ -2790,6 +2792,10 @@ impl App {
             let Some(frame) = capture.try_recv_frame() else {
                 continue;
             };
+            // One allocation holds the frame for every layer and for the depth
+            // thread. Each of them used to get a copy.
+            let (width, height) = (frame.width, frame.height);
+            let data = Arc::new(frame.data);
             let device_name = capture.device_name();
             let is_default = default.as_deref() == Some(device_name);
             let layers = self.layer_stack.layers.iter_mut().chain(
@@ -2804,9 +2810,9 @@ impl App {
                             m.set_live_frame(
                                 &self.gpu.device,
                                 &self.gpu.queue,
-                                frame.data.clone(),
-                                frame.width,
-                                frame.height,
+                                Arc::clone(&data),
+                                width,
+                                height,
                             );
                             m.upload_frame(&self.gpu.queue);
                         }
@@ -2820,12 +2826,7 @@ impl App {
                             .as_deref()
                             .map_or(is_default, |d| d == device_name);
                         if ps.source.is_webcam() && is_source {
-                            ps.update_webcam_frame(
-                                &self.gpu.queue,
-                                &frame.data,
-                                frame.width,
-                                frame.height,
-                            );
+                            ps.update_webcam_frame(&self.gpu.queue, &data, width, height);
                         }
                         if !is_default {
                             continue;
@@ -2836,9 +2837,9 @@ impl App {
                             ps.update_obstacle_webcam(
                                 &self.gpu.device,
                                 &self.gpu.queue,
-                                &frame.data,
-                                frame.width,
-                                frame.height,
+                                &data,
+                                width,
+                                height,
                             );
                         }
                         // Send webcam frame to depth thread for depth-based obstacle
@@ -2846,7 +2847,7 @@ impl App {
                         if ps.obstacle_enabled && ps.obstacle_source == Some(ObstacleSource::Depth)
                         {
                             if let Some(ref depth) = self.depth_thread {
-                                depth.send_frame(frame.data.clone(), frame.width, frame.height);
+                                depth.send_frame(Arc::clone(&data), width, height);
                             }
                         }
                     }

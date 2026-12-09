@@ -10,7 +10,7 @@ use super::estimator::DepthEstimator;
 
 /// A frame to be processed for depth estimation.
 struct DepthRequest {
-    data: Vec<u8>,
+    data: Arc<Vec<u8>>,
     width: u32,
     height: u32,
 }
@@ -93,7 +93,9 @@ impl DepthThread {
 
     /// Send a webcam frame for depth processing.
     /// Uses try_send — drops frame if depth thread is still processing.
-    pub fn send_frame(&self, data: Vec<u8>, w: u32, h: u32) {
+    /// The frame is shared with whoever else holds it, so a dropped send
+    /// costs nothing.
+    pub fn send_frame(&self, data: Arc<Vec<u8>>, w: u32, h: u32) {
         let _ = self.request_tx.try_send(DepthRequest {
             data,
             width: w,

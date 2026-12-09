@@ -444,9 +444,9 @@ impl ApplicationHandler for FosforaApp {
                                 source_kind,
                                 source_name,
                                 #[cfg(feature = "webcam")]
-                                webcam_devices: app.webcam_devices.clone(),
+                                webcam_devices: std::sync::Arc::clone(&app.webcam_devices),
                                 #[cfg(not(feature = "webcam"))]
-                                webcam_devices: vec![],
+                                webcam_devices: std::sync::Arc::default(),
                                 #[cfg(feature = "webcam")]
                                 webcam_device: ps
                                     .webcam_device
@@ -463,7 +463,7 @@ impl ApplicationHandler for FosforaApp {
                                 is_transitioning: ps.source_transition.is_some(),
                                 source_loading: false, // set below
                                 source_loads: Vec::new(),
-                                builtin_images: Vec::new(), // set below
+                                builtin_images: &[], // set below
                                 model_yaw: ps.model_sample.yaw_degrees,
                                 model_pitch: ps.model_sample.pitch_degrees,
                                 model_scale: ps.model_sample.scale,
@@ -578,8 +578,7 @@ impl ApplicationHandler for FosforaApp {
                         pi.source_loading = app.particle_source_loader.is_loading();
                         pi.source_loads = app.particle_source_loader.loads();
                         if pi.has_image_source {
-                            pi.builtin_images =
-                                crate::gpu::particle::builtin_raster_images().to_vec();
+                            pi.builtin_images = crate::gpu::particle::builtin_raster_images();
                         }
                         if pi.has_splat {
                             use crate::gpu::particle::splat_source;
@@ -707,9 +706,9 @@ impl ApplicationHandler for FosforaApp {
                                         depth_downloading,
                                         depth_download_error,
                                         #[cfg(feature = "webcam")]
-                                        webcam_devices: app.webcam_devices.clone(),
+                                        webcam_devices: std::sync::Arc::clone(&app.webcam_devices),
                                         #[cfg(not(feature = "webcam"))]
-                                        webcam_devices: vec![],
+                                        webcam_devices: std::sync::Arc::default(),
                                         #[cfg(feature = "webcam")]
                                         webcam_device_index: app.webcam_device_index,
                                         #[cfg(not(feature = "webcam"))]
@@ -748,9 +747,9 @@ impl ApplicationHandler for FosforaApp {
                                         depth_downloading,
                                         depth_download_error,
                                         #[cfg(feature = "webcam")]
-                                        webcam_devices: app.webcam_devices.clone(),
+                                        webcam_devices: std::sync::Arc::clone(&app.webcam_devices),
                                         #[cfg(not(feature = "webcam"))]
-                                        webcam_devices: vec![],
+                                        webcam_devices: std::sync::Arc::default(),
                                         #[cfg(feature = "webcam")]
                                         webcam_device_index: app.webcam_device_index,
                                         #[cfg(not(feature = "webcam"))]
@@ -811,9 +810,9 @@ impl ApplicationHandler for FosforaApp {
                                 #[cfg(not(feature = "webcam"))]
                                 mirror: false,
                                 #[cfg(feature = "webcam")]
-                                available_devices: app.webcam_devices.clone(),
+                                available_devices: std::sync::Arc::clone(&app.webcam_devices),
                                 #[cfg(not(feature = "webcam"))]
-                                available_devices: vec![],
+                                available_devices: std::sync::Arc::default(),
                                 // This layer's camera, not the default one:
                                 // layers can show different cameras.
                                 #[cfg(feature = "webcam")]

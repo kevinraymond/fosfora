@@ -10,7 +10,9 @@ pub struct WebcamInfo {
     pub width: u32,
     pub height: u32,
     pub mirror: bool,
-    pub available_devices: Vec<(u32, String)>,
+    /// The app's camera list, shared, not copied: this struct is rebuilt
+    /// every frame.
+    pub available_devices: std::sync::Arc<[(u32, String)]>,
     pub device_index: u32,
     pub capture_running: bool,
 }
@@ -38,7 +40,7 @@ pub fn draw_webcam_panel(ui: &mut Ui, info: &WebcamInfo) {
                 .selected_text(RichText::new(truncate_name(selected_name, 24)).size(SMALL_SIZE))
                 .width(ui.available_width() - 4.0)
                 .show_ui(ui, |ui| {
-                    for (idx, name) in &info.available_devices {
+                    for (idx, name) in info.available_devices.iter() {
                         let selected = *idx == info.device_index;
                         let label = truncate_name(name, 40);
                         if ui

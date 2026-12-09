@@ -40,7 +40,7 @@ pub struct ParticleInfo {
     pub source_name: String,
     /// The cameras a webcam source can be fed by, and the name of the one
     /// feeding it.
-    pub webcam_devices: Vec<(u32, String)>,
+    pub webcam_devices: std::sync::Arc<[(u32, String)]>,
     pub webcam_device: String,
     pub video_playing: bool,
     pub video_looping: bool,
@@ -53,7 +53,7 @@ pub struct ParticleInfo {
     /// Every source or obstacle decode in flight, for the progress rows.
     pub source_loads: Vec<crate::gpu::particle::SourceLoading>,
     /// Built-in image names (e.g. "skull", "phoenix") available for quick select.
-    pub builtin_images: Vec<String>,
+    pub builtin_images: &'static [String],
     /// Pose + shading the live model source was sampled at (#1993). Only shown
     /// when `source_kind` is [`ParticleSourceKind::Model`].
     pub model_yaw: f32,
@@ -313,7 +313,7 @@ pub fn draw_particle_panel(ui: &mut Ui, info: &ParticleInfo) {
                 .selected_text(RichText::new("Built-in").size(SMALL_SIZE))
                 .width(90.0)
                 .show_ui(ui, |ui| {
-                    for name in &info.builtin_images {
+                    for name in info.builtin_images {
                         if ui.selectable_label(false, name.as_str()).clicked() {
                             selected_builtin = name.clone();
                         }
@@ -417,7 +417,7 @@ pub fn draw_particle_panel(ui: &mut Ui, info: &ParticleInfo) {
                     .selected_text(RichText::new(shown).size(SMALL_SIZE))
                     .width(ui.available_width() - 4.0)
                     .show_ui(ui, |ui| {
-                        for (_, name) in &info.webcam_devices {
+                        for (_, name) in info.webcam_devices.iter() {
                             let selected = *name == info.webcam_device;
                             if ui
                                 .selectable_label(selected, RichText::new(name).size(SMALL_SIZE))

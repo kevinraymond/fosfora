@@ -1505,7 +1505,7 @@ mod tests {
             depth_model_downloaded: false,
             depth_downloading: None,
             depth_download_error: None,
-            webcam_devices: vec![],
+            webcam_devices: std::sync::Arc::default(),
             webcam_device_index: 0,
             water_enabled: false,
             water_level: 0.0,

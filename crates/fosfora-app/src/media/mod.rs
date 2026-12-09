@@ -14,6 +14,8 @@ pub mod webcam;
 pub mod webcam_ffmpeg;
 
 use std::path::PathBuf;
+#[cfg(feature = "webcam")]
+use std::sync::Arc;
 
 /// Unified webcam backend that wraps nokhwa (native) capture, ffmpeg capture
 /// or a network stream.
@@ -158,7 +160,8 @@ pub struct MediaLayer {
     pingpong_forward: bool,
     // Live webcam frame data (set externally by capture thread)
     #[cfg(feature = "webcam")]
-    live_frame_data: Option<Vec<u8>>,
+    /// Shared with every other layer showing the same camera.
+    live_frame_data: Option<Arc<Vec<u8>>>,
     /// Mirror horizontally (for selfie cameras).
     #[cfg(feature = "webcam")]
     pub mirror: bool,
@@ -680,7 +683,8 @@ impl MediaLayer {
         self.file_path = PathBuf::from(device_name);
     }
 
-    /// Set live frame data from webcam capture thread.
+    /// Set live frame data from webcam capture thread. The frame is shared,
+    /// not copied: every layer showing the camera holds the same bytes.
     ///
     /// The frame's size is taken as it comes: the camera behind a layer can
     /// change, and one camera can change its size mid-stream. Writing a frame
@@ -690,7 +694,7 @@ impl MediaLayer {
         &mut self,
         device: &Device,
         queue: &Queue,
-        data: Vec<u8>,
+        data: Arc<Vec<u8>>,
         width: u32,
         height: u32,
     ) {
@@ -865,18 +869,68 @@ mod tests {
             PathBuf::from("Cam A"),
         );
         layer.set_live_device("Cam B");
-        layer.set_live_frame(&device, &queue, vec![255; 1920 * 1080 * 4], 1920, 1080);
+        layer.set_live_frame(
+            &device,
+            &queue,
+            Arc::new(vec![255; 1920 * 1080 * 4]),
+            1920,
+            1080,
+        );
         layer.upload_frame(&queue);
         assert_eq!((layer.media_width, layer.media_height), (1920, 1080));
         assert_eq!(layer.live_device(), Some("Cam B"));
 
         // A frame whose data does not match its stated size is dropped.
-        layer.set_live_frame(&device, &queue, vec![255; 16], 640, 480);
+        layer.set_live_frame(&device, &queue, Arc::new(vec![255; 16]), 640, 480);
         layer.upload_frame(&queue);
         assert_eq!((layer.media_width, layer.media_height), (1920, 1080));
 
         queue.submit([]);
         let error = pollster::block_on(device.pop_error_scope());
         assert!(error.is_none(), "validation error: {error:?}");
+    }
+
+    /// Every layer showing a camera got its own copy of each frame, 3.7 MB
+    /// at 720p (GH #157).
+    ///
+    /// cargo test -p fosfora-app --lib --features webcam media::tests -- --ignored
+    #[test]
+    #[ignore = "requires a wgpu adapter"]
+    fn layers_showing_one_camera_share_its_frame() {
+        let _gpu = crate::gpu::test_gpu::gpu_guard();
+        let (device, queue) = crate::gpu::test_gpu::test_gpu();
+        let (w, h) = (1280, 720);
+        let mut layers: Vec<MediaLayer> = (0..3)
+            .map(|_| {
+                MediaLayer::new(
+                    &device,
+                    &queue,
+                    crate::gpu::context::GpuContext::hdr_format(),
+                    640,
+                    360,
+                    MediaSource::Live {
+                        width: w,
+                        height: h,
+                    },
+                    PathBuf::from("Cam A"),
+                )
+            })
+            .collect();
+        // Hand one camera frame to every layer, as `App::pump_webcams` does,
+        // and count what the hand-off allocates.
+        let mut deliver = || {
+            let frame = Arc::new(vec![255u8; (w * h * 4) as usize]);
+            let (allocs, ()) = crate::test_alloc::count_allocs(|| {
+                for layer in &mut layers {
+                    layer.set_live_frame(&device, &queue, frame.clone(), w, h);
+                }
+            });
+            for layer in &mut layers {
+                layer.upload_frame(&queue);
+            }
+            allocs
+        };
+        deliver();
+        assert_eq!(deliver(), 0, "allocations to hand one frame to 3 layers");
     }
 }
