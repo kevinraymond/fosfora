@@ -5,6 +5,8 @@ use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender};
 
+use crate::gpu::frame_capture::FrameBytes;
+
 /// Byte layout of captured frame data, derived from the capture texture format.
 /// Makes the "readback bytes are BGRA" assumption explicit instead of inheriting
 /// whatever surface format the platform happened to pick.
@@ -31,7 +33,8 @@ impl FrameLayout {
 /// Frame data sent from the render thread to a sink's sender thread.
 #[derive(Debug)]
 pub struct OutputFrame {
-    pub data: Vec<u8>,
+    /// Returns to the pipeline's frame pool when the frame is dropped.
+    pub data: FrameBytes,
     pub width: u32,
     pub height: u32,
     pub layout: FrameLayout,
@@ -111,7 +114,7 @@ mod tests {
 
     fn test_frame() -> OutputFrame {
         OutputFrame {
-            data: vec![0u8; 16],
+            data: vec![0u8; 16].into(),
             width: 2,
             height: 2,
             layout: FrameLayout::Bgra8,

@@ -9,12 +9,14 @@ use std::time::Duration;
 use crossbeam_channel::Receiver;
 
 use crate::audio::capture::RingBuffer;
+use crate::gpu::frame_capture::FrameBytes;
 
 use super::types::{Container, RecordingConfig, VideoCodec};
 
 /// Frame data sent from the render thread to the encoder thread.
 pub struct VideoFrame {
-    pub data: Vec<u8>,
+    /// Returns to the recorder's frame pool when the frame is dropped.
+    pub data: FrameBytes,
     #[allow(dead_code)]
     pub width: u32,
     #[allow(dead_code)]

@@ -5,7 +5,7 @@ use std::thread::JoinHandle;
 use crossbeam_channel::{Receiver, Sender};
 use wgpu::{CommandEncoder, Device, TextureFormat};
 
-use crate::gpu::frame_capture::FrameCapture;
+use crate::gpu::frame_capture::{FrameCapture, FramePool};
 use crate::gpu::postprocess::PostProcessChain;
 use crate::gpu::render_target::RenderTarget;
 
@@ -25,6 +25,8 @@ pub enum OutputState {
 pub struct OutputPipeline {
     pub state: OutputState,
     capture: Option<FrameCapture>,
+    /// Recycles frame buffers between the render thread and the sender thread.
+    pool: FramePool,
     capture_label: String,
     frame_tx: Option<Sender<OutputFrame>>,
     shutdown: Option<Arc<AtomicBool>>,
@@ -44,6 +46,7 @@ impl OutputPipeline {
         Self {
             state: OutputState::Idle,
             capture: None,
+            pool: FramePool::new(),
             capture_label: String::new(),
             frame_tx: None,
             shutdown: None,
@@ -128,6 +131,9 @@ impl OutputPipeline {
             let _ = handle.join();
         }
         self.capture = None;
+        // A fresh pool frees the idle buffers. One still in flight is freed
+        // when its frame drops.
+        self.pool = FramePool::new();
         self.state = match self.error_rx.take().and_then(|rx| rx.try_recv().ok()) {
             Some(e) => OutputState::Error(e),
             None => OutputState::Idle,
@@ -178,7 +184,7 @@ impl OutputPipeline {
         };
 
         // 1. Read previous frame's staging data (1-frame latency).
-        let prev_data = capture.take_mapped_data(device);
+        let prev_data = capture.take_mapped_frame(device, &self.pool);
 
         // If previous map is still outstanding (GPU readback not ready), skip this frame
         // to avoid submitting commands that reference a still-mapped buffer.
@@ -211,6 +217,7 @@ impl OutputPipeline {
             match tx.try_send(frame) {
                 Ok(()) => {}
                 // Drop frame if the sender thread is behind (VJ performance > sink latency).
+                // Its buffer goes back to the pool.
                 Err(crossbeam_channel::TrySendError::Full(_)) => self.frames_dropped += 1,
                 // Thread died; poll_health surfaces the error next frame.
                 Err(crossbeam_channel::TrySendError::Disconnected(_)) => {}

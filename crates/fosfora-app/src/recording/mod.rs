@@ -10,7 +10,7 @@ use std::time::Instant;
 use crossbeam_channel::Sender;
 use wgpu::{CommandEncoder, Device, TextureFormat};
 
-use crate::gpu::frame_capture::FrameCapture;
+use crate::gpu::frame_capture::{FrameCapture, FramePool};
 use crate::gpu::postprocess::PostProcessChain;
 use crate::gpu::render_target::RenderTarget;
 
@@ -37,6 +37,8 @@ pub struct RecordingSystem {
     pub encoder_info: EncoderInfo,
     pub state: RecordingState,
     capture: Option<FrameCapture>,
+    /// Recycles frame buffers between the render thread and the encoder thread.
+    pool: FramePool,
     frame_tx: Option<Sender<VideoFrame>>,
     shutdown: Option<Arc<AtomicBool>>,
     encoder_handle: Option<JoinHandle<Option<String>>>,
@@ -58,6 +60,7 @@ impl RecordingSystem {
             encoder_info,
             state: RecordingState::Idle,
             capture: None,
+            pool: FramePool::new(),
             frame_tx: None,
             shutdown: None,
             encoder_handle: None,
@@ -200,6 +203,9 @@ impl RecordingSystem {
         }
         // Drop the channel sender so ffmpeg stdin closes.
         self.frame_tx = None;
+        // A fresh pool frees the idle buffers. One still in flight is freed
+        // when its frame drops.
+        self.pool = FramePool::new();
 
         // Wait for audio writer thread to finish (it will get BrokenPipe when ffmpeg closes)
         if let Some(handle) = self.audio_handle.take() {
@@ -282,7 +288,7 @@ impl RecordingSystem {
         };
 
         // Read previous frame's staging data (1-frame latency).
-        let prev_data = capture.take_mapped_data(device);
+        let prev_data = capture.take_mapped_frame(device, &self.pool);
 
         // If previous map still outstanding, skip this frame.
         if capture.is_map_pending() {
@@ -308,6 +314,8 @@ impl RecordingSystem {
                 width: capture.width,
                 height: capture.height,
             };
+            // A frame the encoder has no room for is dropped, and its buffer
+            // goes back to the pool.
             let _ = tx.try_send(frame);
         }
     }
