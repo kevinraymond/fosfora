@@ -35,6 +35,7 @@ use egui::{Align2, Area, Context, Id, Order, Pos2, Rect, RichText, Sense, Ui, Ve
 
 use super::theme::colors::theme_colors;
 use super::theme::tokens::{BODY_SIZE, SMALL_SIZE};
+use crate::commands::{self, PresetCommand, UiCommand};
 
 /// A part of the interface a tour can point at.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -657,10 +658,16 @@ pub fn gate(ctx: &Context) {
         d.remove::<u32>(Id::new(LEAVING_U32));
         d.remove::<(usize, String)>(Id::new(LEAVING_PARAM));
     });
+    drop(commands::take_where(ctx, leaves_the_view));
+}
+
+/// The commands [`gate`] drops.
+fn leaves_the_view(command: &UiCommand) -> bool {
+    matches!(command, UiCommand::Preset(PresetCommand::Load(_)))
 }
 
 /// The requests [`gate`] drops, by the type each is sent as.
-const LEAVING_USIZE: [&str; 3] = ["open_trama_on_layer", "pending_preset", "remove_layer"];
+const LEAVING_USIZE: [&str; 2] = ["open_trama_on_layer", "remove_layer"];
 const LEAVING_BOOL: [&str; 9] = [
     "open_trama_on_master",
     "open_binding_matrix",
@@ -695,6 +702,7 @@ pub(crate) fn leaving_requested(ctx: &Context) -> Option<&'static str> {
                     .map(|_| LEAVING_PARAM)
             })
     })
+    .or_else(|| commands::any_queued(ctx, leaves_the_view).then_some("a command"))
 }
 
 /// Should the binding matrix show? `None` when no tour is showing (the
@@ -1368,11 +1376,11 @@ mod tests {
         h.settle(3);
         h.ctx.data_mut(|d| {
             d.insert_temp(Id::new("open_trama_on_layer"), 0usize);
-            d.insert_temp(Id::new("pending_preset"), 1usize);
             d.insert_temp(Id::new("open_binding_matrix"), true);
             d.insert_temp(Id::new("open_shader_editor"), true);
             d.insert_temp(Id::new("bind_param"), (1usize, "trail_decay".to_string()));
         });
+        commands::send(&h.ctx, PresetCommand::Load(1));
         h.settle(1);
         assert_eq!(leaving_requested(&h.ctx), None);
         assert!(!h.matrix.open, "a request opened the matrix mid-tour");

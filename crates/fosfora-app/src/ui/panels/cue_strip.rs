@@ -902,7 +902,14 @@ fn edit_row(ui: &mut Ui, info: &SceneInfo, tl: &TimelineInfo) {
                 .data(|d| d.get_temp::<(TransitionType, f32, bool)>(Id::new("preset_transition")))
             {
                 crate::ui::panels::preset_panel::keep_moving_checkbox(ui, keep, |k| {
-                    send(&ctx, "set_preset_transition", (kind, secs, k));
+                    crate::commands::send(
+                        &ctx,
+                        crate::commands::PresetCommand::SetTransition {
+                            kind,
+                            secs,
+                            keep_moving: k,
+                        },
+                    );
                 });
             }
         }

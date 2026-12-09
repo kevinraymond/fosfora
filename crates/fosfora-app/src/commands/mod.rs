@@ -10,8 +10,10 @@
 //! [`take_where`] at the place it used to read that area's keys, which keeps
 //! the order of work within a frame.
 
+mod preset;
 mod recording;
 
+pub use preset::PresetCommand;
 pub use recording::{RecordingCommand, RecordingSetting};
 
 use crate::app::App;
@@ -19,6 +21,7 @@ use crate::app::App;
 /// One request from the interface.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiCommand {
+    Preset(PresetCommand),
     Recording(RecordingCommand),
 }
 
@@ -51,10 +54,21 @@ pub fn take_where(ctx: &egui::Context, mut pick: impl FnMut(&UiCommand) -> bool)
     })
 }
 
+/// Is a command `pick` accepts queued? For tests, which look before the
+/// frontend takes it.
+#[cfg(test)]
+pub(crate) fn any_queued(ctx: &egui::Context, pick: impl FnMut(&UiCommand) -> bool) -> bool {
+    ctx.data(|d| {
+        d.get_temp::<Queue>(queue_id())
+            .is_some_and(|q| q.0.iter().any(pick))
+    })
+}
+
 impl App {
     /// Carry out one request from the interface.
     pub fn apply(&mut self, command: UiCommand) {
         match command {
+            UiCommand::Preset(c) => preset::apply(self, c),
             UiCommand::Recording(c) => recording::apply(self, c),
         }
     }

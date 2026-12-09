@@ -2173,89 +2173,11 @@ impl ApplicationHandler for FosforaApp {
                     }
                 }
 
-                // Handle preset signals from UI
-                let pending_preset: Option<usize> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("pending_preset")));
-                if let Some(idx) = pending_preset {
-                    app.switch_preset(idx);
-                }
-                let set_transition: Option<(crate::scene::types::TransitionType, f32, bool)> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("set_preset_transition")));
-                if let Some((kind, secs, keep_moving)) = set_transition {
-                    app.set_preset_transition(Some(kind), Some(secs), Some(keep_moving));
-                }
-                let save_preset: Option<String> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("save_preset")));
-                if let Some(name) = save_preset {
-                    app.save_preset(&name);
-                }
-                let delete_preset: Option<usize> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("delete_preset")));
-                if let Some(idx) = delete_preset {
-                    if let Err(e) = app.preset_store.delete(idx) {
-                        log::error!("Failed to delete preset: {e}");
-                    }
-                }
-                let deselect_preset: Option<bool> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("deselect_preset")));
-                if deselect_preset.is_some() {
-                    app.preset_store.current_preset = None;
-                    app.preset_store.dirty = false;
-                }
-                let new_preset: Option<bool> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("new_preset")));
-                if new_preset.is_some() {
-                    app.preset_store.current_preset = None;
-                    app.preset_store.dirty = false;
-                    app.clear_all_layers();
-                }
-                let copy_preset_index: Option<usize> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("copy_preset_index")));
-                if let Some(src_idx) = copy_preset_index {
-                    if let Some((src_name, _)) = app.preset_store.presets.get(src_idx) {
-                        let base = format!("{} Copy", src_name);
-                        // Generate unique name
-                        let existing: Vec<&str> = app
-                            .preset_store
-                            .presets
-                            .iter()
-                            .map(|(n, _)| n.as_str())
-                            .collect();
-                        let copy_name = if !existing.contains(&base.as_str()) {
-                            base.clone()
-                        } else {
-                            let mut n = 2;
-                            loop {
-                                let candidate = format!("{} {}", base, n);
-                                if !existing.contains(&candidate.as_str()) {
-                                    break candidate;
-                                }
-                                n += 1;
-                            }
-                        };
-                        match app.preset_store.copy_preset(src_idx, &copy_name) {
-                            Ok(new_idx) => {
-                                app.load_preset(new_idx);
-                            }
-                            Err(e) => {
-                                log::error!("Failed to copy preset: {e}");
-                            }
-                        }
-                    }
+                // Preset requests from the interface.
+                for command in commands::take_where(&app.egui_overlay.context(), |c| {
+                    matches!(c, UiCommand::Preset(_))
+                }) {
+                    app.apply(command);
                 }
 
                 // Handle scene UI signals
