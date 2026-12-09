@@ -5,7 +5,13 @@
 
 ## Unreleased
 
+### Changed
+- **Recording and the NDI, v4l2, Spout and Syphon outputs reuse their frame buffers.** Each active output allocated a new frame-sized buffer every frame, 8.3 MB at 1080p.
+- **Layers showing the same camera share each frame.** Every layer, and the depth obstacle, took its own copy of each camera frame.
+- **Removed the particle `velocity_inherit` setting.** It never had an effect, because the emitter position cannot move. A `.pfx` that still sets it loads as before. `ParticleUniforms` stays 992 bytes and no field moved: bytes 168..176 (`prev_emitter_pos`) and 244..248 (`velocity_inherit`) are now spare, so a custom sim only needs changing if it read either by name.
+
 ### Fixed
+- **Switching the audio input no longer restarts tempo and key.** A device switch or an automatic reconnect read 0 BPM for about 4.5 s while the analysis re-converged. Tempo, key and the adaptive ranges now carry over when the new device runs at the same sample rate. Build-up, section and drop-like state start fresh on the new input.
 - **Switching the camera backend no longer drops network streams.** Changing between the native and FFmpeg backends stopped every live stream along with the cameras, and a connected sender had to reconnect, about 6 seconds.
 - **Two network streams with the same name no longer share a status light.** Both showed the first stream's light and words on the settings page and in the web remote, though only the first is opened. The second now shows as not listening.
 - **The web remote reads the whole request before answering.** A request that arrived in more than one piece was answered from the first piece alone, which could send it to the wrong page or cut the connection.
