@@ -1,3 +1,5 @@
 [alias]
 # Repository chores. `cargo xtask new-effect <id>` scaffolds a trama effect.
-xtask = "run --quiet --package xtask --"
+xtask = "run --quiet --package xtask --no-default-features --"
+# The counts that may only go down: `cargo ratchet`, `cargo ratchet --update`.
+ratchet = "run --quiet --package xtask -- ratchet"

@@ -1,6 +1,10 @@
 //! Repository chores, run as `cargo xtask <command>`.
 //!
-//! Currently one command: `new-effect`, which writes a trama effect file that
+//! `ratchet` checks the counts that may only go down (see `ratchet.rs`). It is
+//! the one command with dependencies, behind the default `ratchet` feature,
+//! and `cargo ratchet` runs it.
+//!
+//! `new-effect` writes a trama effect file that
 //! already compiles, already has a modulatable parameter, and already does
 //! something visible. The app watches `assets/trama/effects/` and treats a
 //! path it has never seen as a new effect, so the file appears in a running
@@ -9,10 +13,19 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+#[cfg(feature = "ratchet")]
+mod ratchet;
+
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("new-effect") => new_effect(&args[1..]),
+        #[cfg(feature = "ratchet")]
+        Some("ratchet") => ratchet::run(&args[1..]),
+        #[cfg(not(feature = "ratchet"))]
+        Some("ratchet") => {
+            Err("`cargo xtask` is built without the ratchet: run `cargo ratchet`".into())
+        }
         Some("--help" | "-h") | None => {
             print!("{USAGE}");
             return std::process::ExitCode::SUCCESS;
@@ -36,6 +49,8 @@ cargo xtask <command>
 
 Commands:
   new-effect <id> [options]   Scaffold a trama effect in assets/trama/effects/
+  ratchet [--update | --list <count>]
+                              Check the counts that may only go down (run it as `cargo ratchet`)
 
 new-effect options:
   --name <text>    Display name in the node palette (default: the id, title-cased)

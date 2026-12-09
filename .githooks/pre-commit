@@ -34,6 +34,13 @@ if ! python3 integrations/touchdesigner/test_fosfora_signal_ext.py >/dev/null; t
     exit 1
 fi
 
+# Guard the counts that may only go down (string-keyed egui messages, Result<_, String>,
+# long functions, allow attributes). It prints which count moved and what to run.
+if ! cargo ratchet >/dev/null; then
+    echo "ERROR: ratchet failed. Run 'cargo ratchet'."
+    exit 1
+fi
+
 # Check cargo fmt
 if ! cargo fmt --all -- --check 2>/dev/null; then
     echo "ERROR: cargo fmt check failed. Run 'cargo fmt --all' to fix."

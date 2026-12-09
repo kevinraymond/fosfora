@@ -52,6 +52,19 @@ jobs:
       # rename here surfaces as a capture run that quietly films the wrong thing.
       - run: scripts/capture/check_demos.py
 
+  ratchet:
+    name: Ratchet
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master (2026-10-09)
+        with:
+          toolchain: 1.97.0
+      # Counts of patterns that may only go down, against xtask/ratchet-baseline.txt.
+      # It parses the source and builds only xtask, so it needs no system packages.
+      - run: cargo ratchet
+
   deny:
     name: Dependency audit
     runs-on: ubuntu-latest

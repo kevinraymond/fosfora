@@ -1,0 +1,11 @@
+# Counts that may only go down. `cargo ratchet` checks them, and
+# `cargo ratchet --update` lowers them. See xtask/src/ratchet.rs for what
+# each one counts.
+insert_temp = 230
+remove_temp = 176
+result_string = 120
+long_functions = 103
+allow_dead_code = 128
+allow_too_many_arguments = 35
+allow_other = 29
+workspace_lint_allows = 43

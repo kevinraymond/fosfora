@@ -5,10 +5,20 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
 
-# No dependencies on purpose. This runs before anybody has a reason to wait on
-# a build, and `cargo xtask new-effect` pulling a command-line parser down
-# would be the slowest part of the five minutes it is supposed to cost.
+# `new-effect` has no dependencies on purpose. It runs before anybody has a
+# reason to wait on a build, and pulling a parser down would be the slowest
+# part of the five minutes it is supposed to cost. So the `cargo xtask` alias
+# builds with `--no-default-features`, and only `cargo ratchet` and the
+# workspace's own clippy and test runs compile `syn`.
+[features]
+default = ["ratchet"]
+ratchet = ["dep:syn", "dep:quote", "dep:proc-macro2"]
+
 [dependencies]
+syn = { version = "2", features = ["full", "visit"], optional = true }
+quote = { version = "1", optional = true }
+# `span-locations` gives each token its line, which the long-function count needs.
+proc-macro2 = { version = "1", features = ["span-locations"], optional = true }
 
 [lints]
 workspace = true

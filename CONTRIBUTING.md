@@ -109,6 +109,12 @@ scripts/test_scenelib.py            # unit tests for the scene generator library
 On a PR, CI also checks that a change to `crates/` or `assets/` comes with a
 `CHANGELOG.md` entry (see [Pull Requests](#pull-requests)).
 
+`cargo ratchet` counts a few patterns the code should have fewer of: string-keyed egui
+temp messages, `Result<_, String>`, functions over 100 lines and `allow` attributes. The
+pre-commit hook and CI compare each count with `xtask/ratchet-baseline.txt`. A count that
+rises fails. A count that falls fails too until you run `cargo ratchet --update` and commit
+the lower baseline. `cargo ratchet --list <count>` prints every site.
+
 ## Reporting Bugs
 
 Please include:
