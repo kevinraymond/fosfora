@@ -15,6 +15,15 @@ impl FeatureSmoother {
         }
     }
 
+    /// Put the named features back at 0, as on a new smoother (GH #68).
+    pub fn restart(&mut self, names: &[&str]) {
+        for (state, def) in self.state.iter_mut().zip(FEATURES.iter()) {
+            if names.contains(&def.name) {
+                *state = 0.0;
+            }
+        }
+    }
+
     /// Smooth raw features with asymmetric EMA.
     /// dt is time since last call in seconds.
     pub fn smooth(&mut self, raw: &AudioFeatures, dt: f32) -> AudioFeatures {

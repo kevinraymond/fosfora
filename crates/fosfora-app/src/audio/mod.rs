@@ -174,6 +174,21 @@ struct OpenedBackend {
     silence_delivers_data: bool,
 }
 
+/// What an analysis thread hands back when it stops, so the thread for the next device can
+/// go on from it (GH #68): tempo, key and normalizer ranges stay across a device switch.
+/// [`hop::CarriedDetectors`] says what is kept and what starts new.
+///
+/// Only good for the analysis rate and band scale the detectors were built for. They size
+/// their windows from the rate, so a device at another rate still starts cold.
+struct CarriedAnalysis {
+    analysis_rate: u32,
+    band_scale: BandScale,
+    detectors: hop::CarriedDetectors,
+    /// The sample clock. Carried with the detectors because the beat scheduler holds
+    /// timestamps on it, and a clock restarted at 0 would put them all in the future.
+    samples_consumed: u64,
+}
+
 /// What the input meter shows (#84): the raw input, before the trim.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct InputMeter {
@@ -335,7 +350,10 @@ pub struct AudioSystem {
     pub active: bool,
     pub last_error: Option<String>,
     shutdown: Arc<AtomicBool>,
-    thread_handle: Option<thread::JoinHandle<()>>,
+    thread_handle: Option<thread::JoinHandle<CarriedAnalysis>>,
+    /// GH #68: the last analysis thread's detectors, held while no device is open (a failed
+    /// open, or the gap in a reconnect) for the next thread to take up.
+    parked_analysis: Option<CarriedAnalysis>,
     callback_count: Arc<AtomicU64>,
     started_at: Instant,
     _capture: Option<CaptureBackend>,
@@ -457,6 +475,7 @@ impl AudioSystem {
             Arc::new(InputLevel::default()),
             Arc::new(RingBuffer::new()),
             None,
+            None,
         );
         // Scanned just now, so drawing the picker starts no scan.
         sys.last_scan = Instant::now();
@@ -481,6 +500,7 @@ impl AudioSystem {
             tempo,
             Arc::new(InputLevel::default()),
             Arc::new(RingBuffer::new()),
+            None,
             None,
         )
     }
@@ -520,6 +540,7 @@ impl AudioSystem {
             Arc::new(InputLevel::default()),
             Arc::new(RingBuffer::new()),
             None,
+            None,
         )?;
         system.set_auto_reconnect(false);
         Ok(system)
@@ -545,6 +566,7 @@ impl AudioSystem {
         input: Arc<InputLevel>,
         recording_ring: Arc<RingBuffer>,
         recording_rate: Option<u32>,
+        carried: Option<CarriedAnalysis>,
     ) -> Result<Self, AudioError> {
         // A full queue evicts its oldest frame (#59): when the render side stalls, the
         // newest analysis is what it should see on catching up, not frames from before the
@@ -587,7 +609,8 @@ impl AudioSystem {
                             tuning_thread,
                             tempo_thread,
                             input_thread,
-                        );
+                            carried,
+                        )
                     })
                     .map_err(AudioError::ThreadSpawn)?;
 
@@ -604,6 +627,7 @@ impl AudioSystem {
                     last_error: None,
                     shutdown,
                     thread_handle: Some(thread_handle),
+                    parked_analysis: None,
                     callback_count: opened.callback_count,
                     started_at: Instant::now(),
                     capture_failed: opened.capture_failed,
@@ -659,6 +683,7 @@ impl AudioSystem {
                 input,
                 recording_ring,
                 recording_rate,
+                carried,
             )),
         }
     }
@@ -675,6 +700,7 @@ impl AudioSystem {
         input: Arc<InputLevel>,
         recording_ring: Arc<RingBuffer>,
         recording_rate: Option<u32>,
+        parked_analysis: Option<CarriedAnalysis>,
     ) -> Self {
         log::warn!("Audio capture unavailable: {error}");
         // No thread will ever send, so the sender is dropped unused.
@@ -694,6 +720,7 @@ impl AudioSystem {
             last_error: Some(error),
             shutdown: Arc::new(AtomicBool::new(false)),
             thread_handle: None,
+            parked_analysis,
             callback_count: Arc::new(AtomicU64::new(0)),
             started_at: Instant::now(),
             capture_failed: Arc::new(AtomicBool::new(false)),
@@ -768,9 +795,12 @@ impl AudioSystem {
         // the device — so joining it is bounded even mid-stall, and only `_capture` can hang.
         // Joining it *here* is load-bearing for `recording_ring` below: `RingBuffer::push` is
         // single-producer, so the old thread must be gone before the new one can share it.
-        if let Some(handle) = self.thread_handle.take() {
-            let _ = handle.join();
-        }
+        // GH #68: the thread hands its carried detectors back for the next one. With no thread
+        // (the "no device" state) the ones parked by the last thread are still waiting.
+        let carried = match self.thread_handle.take() {
+            Some(handle) => handle.join().ok(),
+            None => self.parked_analysis.take(),
+        };
 
         // Drop old capture backend before creating new one
         let old_capture = self._capture.take();
@@ -801,10 +831,12 @@ impl AudioSystem {
             self.input.clone(),
             self.recording_ring.clone(),
             recording_rate,
+            carried,
         ) {
             Ok(new) => new,
             // The old pipeline is already gone, so there is nothing to fall back to: park in
-            // the same "no device" state a failed open leaves, with the reason shown.
+            // the same "no device" state a failed open leaves, with the reason shown. The
+            // carried detectors went into the thread that never started.
             Err(e) => Self::unavailable(
                 e.to_string(),
                 requested,
@@ -814,13 +846,16 @@ impl AudioSystem {
                 self.input.clone(),
                 self.recording_ring.clone(),
                 recording_rate,
+                None,
             ),
         };
         self.receiver = std::mem::replace(&mut new.receiver, crossbeam_channel::bounded(1).1);
         self.latest = None;
-        // A8 (#1459): the fresh audio thread restarts `samples_consumed` at 0, so the next
-        // frame's timestamp jumps *backwards* by the whole session length. Drop the
-        // interpolation state so the playhead re-seeds from the new clock instead of
+        self.parked_analysis = new.parked_analysis.take();
+        // A8 (#1459): a device at another rate restarts `samples_consumed` at 0, so the next
+        // frame's timestamp jumps *backwards* by the whole session length, and at the same
+        // rate (GH #68) the clock goes on but the audio has a hole in it. Drop the
+        // interpolation state so the playhead re-seeds from the new frames instead of
         // slewing across that gap. (`push` also guards this, but the device may also have
         // changed sample rate — so rebuild rather than just reset.)
         self.interp = FeatureInterpolator::new(decimate::analysis_rate(new.sample_rate));
@@ -1521,7 +1556,8 @@ fn audio_thread(
     tuning: Arc<Mutex<StructureConfig>>,
     tempo: Arc<Mutex<TempoControl>>,
     input: Arc<InputLevel>,
-) {
+    carried: Option<CarriedAnalysis>,
+) -> CarriedAnalysis {
     // Every stateful detector, in the one order that is correct (see `hop.rs`). The ring,
     // the recording mirror, the shared-config locks and the channel stay here.
     // #77: the latest snapshots of the shared config. Refreshed each hop when the lock is
@@ -1545,7 +1581,16 @@ fn audio_thread(
             sample_rate as u32
         );
     }
-    let mut hop_analyzer = HopAnalyzer::new(analysis_rate, band_scale, tempo_cfg);
+    // GH #68: go on from the last thread's detectors when they were built for this rate and
+    // band scale, so a device switch or a reconnect keeps the tempo, key and normalizer
+    // ranges. The structure tracker and the rest of the chain start new either way.
+    let (mut hop_analyzer, clock_start) = match carried {
+        Some(c) if c.analysis_rate == analysis_rate as u32 && c.band_scale == band_scale => (
+            HopAnalyzer::resume(analysis_rate, band_scale, tempo_cfg, c.detectors),
+            c.samples_consumed,
+        ),
+        _ => (HopAnalyzer::new(analysis_rate, band_scale, tempo_cfg), 0),
+    };
     // A13 (#1464): the capture ring yields interleaved L,R. `read_buf` reads it raw; `mono_scratch`
     // holds the mono mix derived from it (fed to the recording mirror + FFT, exactly as before).
     let mut read_buf = vec![0.0f32; 8192]; // 4096 stereo frames; larger for the 4096-pt FFT
@@ -1570,7 +1615,7 @@ fn audio_thread(
     // A13 (#1464): interleaved L/R queued in lockstep with `fifo` (2 samples per mono frame), so
     // each hop's stereo slice aligns exactly with its mono hop.
     let mut fifo_stereo: Vec<f32> = Vec::with_capacity((read_buf.len() + ANALYSIS_HOP) * 2);
-    let mut samples_consumed: u64 = 0;
+    let mut samples_consumed: u64 = clock_start;
 
     // #73: the capture callback's push wakes this thread, so a hop is analyzed as soon as its
     // last sample lands rather than up to a 10 ms poll later.
@@ -1708,6 +1753,13 @@ fn audio_thread(
             fifo_stereo.drain(..offset * 2);
         }
     }
+
+    CarriedAnalysis {
+        analysis_rate: analysis_rate as u32,
+        band_scale,
+        detectors: hop_analyzer.into_carried(),
+        samples_consumed,
+    }
 }
 
 #[cfg(test)]
@@ -1832,6 +1884,7 @@ pub(crate) mod tests {
                         Arc::new(Mutex::new(StructureConfig::default())),
                         Arc::new(Mutex::new(TempoControl::new(TempoConfig::default()))),
                         input,
+                        None,
                     );
                 })
                 .expect("spawn golden audio thread")
@@ -2173,6 +2226,274 @@ pub(crate) mod tests {
         assert!(approx_eq(f.beat, 0.0, 1e-6));
         assert!(approx_eq(f.bpm, 0.4, 1e-6));
         assert!(approx_eq(f.rms, 0.72, 1e-6));
+    }
+
+    /// An [`AudioSystem`] over a caller-fed ring, as `from_ring` builds for the XR tap.
+    fn system_over(ring: &Arc<RingBuffer>, sample_rate: u32) -> AudioSystem {
+        AudioSystem::from_ring(
+            ring.clone(),
+            sample_rate,
+            Arc::new(AtomicU64::new(0)),
+            BandScale::Db,
+            Arc::new(Mutex::new(StructureConfig::default())),
+            Arc::new(Mutex::new(TempoControl::new(TempoConfig::default()))),
+        )
+        .expect("spawn the analysis thread")
+    }
+
+    /// What `open_backend` returns for a device, minus the device.
+    fn external_backend(ring: &Arc<RingBuffer>, sample_rate: f32) -> OpenedBackend {
+        OpenedBackend {
+            ring: ring.clone(),
+            sample_rate,
+            device_name: "external".to_owned(),
+            callback_count: Arc::new(AtomicU64::new(0)),
+            backend: CaptureBackend::External,
+            using_native_backend: false,
+            capture_failed: Arc::new(AtomicBool::new(false)),
+            silence_delivers_data: true,
+        }
+    }
+
+    /// Feed `signal` through `ring` and return the last frame the system's thread sent.
+    fn feed_and_take_last(sys: &AudioSystem, ring: &RingBuffer, signal: &[f32]) -> AudioFeatures {
+        const CHUNK: usize = 4096;
+        let rx = sys.frame_receiver();
+        let mut last = None;
+        let drain = |last: &mut Option<AudioFeatures>| {
+            if let Some(f) = rx.try_iter().last() {
+                *last = Some(f.features);
+            }
+        };
+        for chunk in signal.chunks(CHUNK) {
+            let mut spins = 0;
+            while ring.available() > CHUNK {
+                thread::sleep(Duration::from_millis(2));
+                spins += 1;
+                assert!(spins < 2000, "audio thread stalled draining the ring");
+            }
+            ring.push(chunk);
+            drain(&mut last);
+        }
+        let mut spins = 0;
+        while ring.available() > 0 {
+            thread::sleep(Duration::from_millis(2));
+            spins += 1;
+            assert!(spins < 2000, "audio thread stalled on the tail");
+        }
+        thread::sleep(Duration::from_millis(100));
+        drain(&mut last);
+        last.expect("the thread sent at least one frame")
+    }
+
+    /// GH #68: a same-rate device switch keeps the tempo, the key and the normalizer ranges.
+    /// The signal is cut on a hop boundary and the halves go to two devices, so in the
+    /// frame after the switch those features must match an uninterrupted run.
+    #[test]
+    fn same_rate_device_switch_carries_the_analysis_state() {
+        const SR: f32 = 44100.0;
+        let mut signal = golden_signal(SR, 13.0);
+        // Interleaved stereo: one hop is 2 * ANALYSIS_HOP samples.
+        let cut = (12.0 * SR) as usize / ANALYSIS_HOP * ANALYSIS_HOP * 2;
+        let whole = signal.len() / (ANALYSIS_HOP * 2) * ANALYSIS_HOP * 2;
+        signal.truncate(whole);
+        // The second device plays the same music 12 dB down, so a normalizer that kept its
+        // ranges reads it low and one that started over reads it full scale again.
+        for s in &mut signal[cut..] {
+            *s *= 0.25;
+        }
+        let (first, second) = signal.split_at(cut);
+
+        let reference = *run_audio_thread_over(&signal, SR)
+            .last()
+            .expect("reference frames");
+        let cold = *run_audio_thread_over(second, SR)
+            .last()
+            .expect("cold frames");
+        assert!(
+            reference.bpm > 0.0 && reference.beat_locked > 0.5,
+            "the fixture must lock a tempo for this test to mean anything: bpm {} locked {}",
+            reference.bpm,
+            reference.beat_locked
+        );
+
+        let ring_a = Arc::new(RingBuffer::new());
+        let mut sys = system_over(&ring_a, SR as u32);
+        let before = feed_and_take_last(&sys, &ring_a, first);
+        assert!(before.bpm > 0.0, "locked before the switch: {}", before.bpm);
+
+        let ring_b = Arc::new(RingBuffer::new());
+        sys.adopt(None, Ok(external_backend(&ring_b, SR)), Teardown::Blocking);
+        let after = feed_and_take_last(&sys, &ring_b, second);
+
+        // What the switch carries: the normalizer's ranges (every Adaptive feature), the
+        // tempo and its grid, and the key. The FFT windows and the loudness meter refill
+        // over the first ~100 ms on the new device, which is what the tolerance allows.
+        const GRID_AND_KEY: [&str; 7] = [
+            "bpm",
+            "tempo_confidence",
+            "beat_locked",
+            "beat_index",
+            "bar_index",
+            "key_class",
+            "key_confidence",
+        ];
+        let value = |f: &AudioFeatures, i: usize| f.as_slice()[i];
+        let mut checked = 0;
+        for (i, def) in schema::FEATURES.iter().enumerate() {
+            let adaptive = matches!(def.norm, schema::NormPolicy::Adaptive);
+            if !adaptive && !GRID_AND_KEY.contains(&def.name) {
+                continue;
+            }
+            checked += 1;
+            let (got, want) = (value(&after, i), value(&reference, i));
+            assert!(
+                approx_eq(got, want, 0.005),
+                "{}: {got} after the switch, {want} uninterrupted",
+                def.name
+            );
+        }
+        assert!(
+            checked > GRID_AND_KEY.len() + 8,
+            "checked {checked} features"
+        );
+        // The fixture separates the two outcomes: a chain started on the quiet half alone
+        // ranges it back up to full scale.
+        assert!(
+            cold.low_mid - reference.low_mid > 0.5 && cold.rms - reference.rms > 0.03,
+            "cold low_mid {} rms {}, uninterrupted {} {}",
+            cold.low_mid,
+            cold.rms,
+            reference.low_mid,
+            reference.rms
+        );
+    }
+
+    /// GH #68, #4495: the structure tracker does not cross a device switch. A riser arms
+    /// the drop on the first device; on the second the arm timer and the build-up start
+    /// from zero although the riser plays on, so the new source cannot fire on the old
+    /// one's build.
+    #[test]
+    fn device_switch_starts_the_drop_arm_cold() {
+        const SR: f32 = 44100.0;
+        let cfg = (StructureConfig::default(), TempoConfig::default());
+        let hops = |secs: f32| (secs * SR) as usize / ANALYSIS_HOP;
+        // 8 s of the kick fixture, then noise rising 6 dB/s with the sub-bass gone.
+        let mut lcg: u32 = 0x9e37_79b9;
+        let mut sample = |n: usize| {
+            let t = n as f32 / SR;
+            if t < 8.0 {
+                let gate = if (t * 2.0).fract() < 0.25 { 1.0 } else { 0.15 };
+                (t * 60.0 * std::f32::consts::TAU).sin() * 0.45 * gate
+                    + (t * 440.0 * std::f32::consts::TAU).sin() * 0.1
+            } else {
+                lcg = lcg.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let noise = (lcg >> 8) as f32 / 8_388_608.0 - 1.0;
+                noise * 0.004 * 2.0f32.powf(t - 8.0)
+            }
+        };
+        let mut run = |a: &mut HopAnalyzer, from: usize, to: usize| {
+            let mut last = None;
+            for h in from..to {
+                let mono: Vec<f32> = (0..ANALYSIS_HOP)
+                    .map(|i| sample(h * ANALYSIS_HOP + i))
+                    .collect();
+                let stereo: Vec<f32> = mono.iter().flat_map(|&x| [x, x]).collect();
+                let ts = ((h + 1) * ANALYSIS_HOP) as f64 / f64::from(SR);
+                last = Some(a.process_hop(&mono, &stereo, ts, cfg.0, cfg.1, Vec::new()));
+            }
+            last.expect("ran at least one hop").frame.features
+        };
+
+        let mut a = HopAnalyzer::new(SR, BandScale::Db, cfg.1);
+        let cut = hops(13.5);
+        let before = run(&mut a, 0, cut);
+        let armed = a.drop_trace();
+        assert!(
+            armed.high_duration >= cfg.0.drop_arm_sustain && before.buildup > 0.5,
+            "the riser must arm the drop: {} s above the arm level, build-up {}",
+            armed.high_duration,
+            before.buildup
+        );
+
+        let mut b = HopAnalyzer::resume(SR, BandScale::Db, cfg.1, a.into_carried());
+        let first = run(&mut b, cut, cut + 1);
+        assert!(
+            b.drop_trace().high_duration.abs() < f32::EPSILON && first.buildup < 0.05,
+            "the first hop after the switch: {} s on the arm timer, build-up {}",
+            b.drop_trace().high_duration,
+            first.buildup
+        );
+        // A second of the same riser later the timer has at most that second on it.
+        run(&mut b, cut + 1, cut + hops(1.0));
+        let after = b.drop_trace();
+        assert!(
+            after.high_duration <= 1.05 && after.high_duration < cfg.0.drop_arm_sustain,
+            "arm timer {} s one second after the switch",
+            after.high_duration
+        );
+    }
+
+    /// GH #68: the analysis state also waits out a reconnect, where the system sits with
+    /// no device between losing one and opening the next.
+    #[test]
+    fn analysis_state_waits_out_a_reconnect_gap() {
+        const SR: f32 = 44100.0;
+        let signal = golden_signal(SR, 13.0);
+        let cut = (12.0 * SR) as usize / ANALYSIS_HOP * ANALYSIS_HOP * 2;
+
+        let ring_a = Arc::new(RingBuffer::new());
+        let mut sys = system_over(&ring_a, SR as u32);
+        let before = feed_and_take_last(&sys, &ring_a, &signal[..cut]);
+        assert!(before.bpm > 0.0, "locked before the gap: {}", before.bpm);
+
+        sys.adopt(None, Err("Reconnecting…".to_string()), Teardown::Blocking);
+        assert!(!sys.active);
+        let ring_b = Arc::new(RingBuffer::new());
+        sys.adopt(None, Ok(external_backend(&ring_b, SR)), Teardown::Blocking);
+        let after = feed_and_take_last(&sys, &ring_b, &signal[cut..]);
+        // A cold start takes over 4 s to report a tempo on this signal and 3 s for a key.
+        assert!(
+            (after.bpm - before.bpm).abs() < 0.005 && after.beat_locked > 0.5,
+            "tempo {} before the gap, {} (locked {}) after",
+            before.bpm,
+            after.bpm,
+            after.beat_locked
+        );
+        assert!(
+            (after.key_class - before.key_class).abs() < 1e-6
+                && (after.key_confidence - before.key_confidence).abs() < 0.05,
+            "key {} ({}) before the gap, {} ({}) after",
+            before.key_class,
+            before.key_confidence,
+            after.key_class,
+            after.key_confidence
+        );
+    }
+
+    /// A switch to a device at another analysis rate still starts cold: the analyzers are
+    /// sized for their rate. One second in, no tempo has been found yet.
+    #[test]
+    fn device_switch_to_another_rate_starts_the_analysis_cold() {
+        let ring_a = Arc::new(RingBuffer::new());
+        let mut sys = system_over(&ring_a, 44_100);
+        let first = golden_signal(44_100.0, 12.0);
+        let before = feed_and_take_last(&sys, &ring_a, &first);
+        assert!(before.bpm > 0.0, "locked before the switch: {}", before.bpm);
+
+        let ring_b = Arc::new(RingBuffer::new());
+        sys.adopt(
+            None,
+            Ok(external_backend(&ring_b, 48_000.0)),
+            Teardown::Blocking,
+        );
+        assert_eq!(sys.sample_rate, 48_000);
+        let after = feed_and_take_last(&sys, &ring_b, &golden_signal(48_000.0, 1.0));
+        assert!(
+            after.bpm.abs() < f32::EPSILON,
+            "cold start: bpm {}",
+            after.bpm
+        );
     }
 
     #[test]

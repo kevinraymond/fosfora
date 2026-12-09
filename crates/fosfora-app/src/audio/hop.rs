@@ -99,6 +99,32 @@ pub struct HopOutput {
     pub beat_activation: f32,
 }
 
+/// The part of the chain that goes on across a device switch or a reconnect at the same
+/// analysis rate (GH #68): the tempo and its beat and bar grid, the key, and the
+/// normalizer's ranges. Taking them back up costs nothing on a new source, since each
+/// already follows a song change on a stream.
+///
+/// The structure tracker is left out on purpose. A new source must not inherit a build-up
+/// or an armed drop from the old one (#4495), nor a section ring that would read the
+/// switch as a boundary. The loudness meter, the FFT windows and the stereo, HPSS, pitch
+/// and delta-MFCC analyzers also start new: they refill within their own short windows,
+/// and the build-up reads the loudness meter.
+pub struct CarriedDetectors {
+    beat_detector: BeatDetector,
+    /// The bar grid counts on the beat detector's grid index, so the two go together.
+    downbeat_tracker: DownbeatTracker,
+    prefired_downbeat: Option<bool>,
+    key_detector: KeyDetector,
+    normalizer: FeatureNormalizer,
+    /// The output smoothing, so the published values go on from where they were. With a
+    /// new one the tempo readout glides up from 0 over a second while the detector still
+    /// holds the tempo. [`HopAnalyzer::resume`] clears the structure outputs in it.
+    smoother: FeatureSmoother,
+}
+
+/// The smoothed outputs the structure tracker owns. They restart with it on a switch.
+const STRUCTURE_OUTPUTS: [&str; 2] = ["section_novelty", "buildup"];
+
 /// Every stateful detector in the analysis chain, plus the fixed per-hop delta the
 /// time-constant smoothers run on.
 pub struct HopAnalyzer {
@@ -175,6 +201,54 @@ impl HopAnalyzer {
             dt: ANALYSIS_HOP as f32 / sample_rate,
             prefired_downbeat: None,
         }
+    }
+
+    /// GH #68: a chain for the next device that goes on from `carried`. Everything not in
+    /// [`CarriedDetectors`] is new, as [`Self::new`] builds it.
+    pub fn resume(
+        sample_rate: f32,
+        band_scale: BandScale,
+        tempo_cfg: TempoConfig,
+        carried: CarriedDetectors,
+    ) -> Self {
+        let mut fresh = Self::new(sample_rate, band_scale, tempo_cfg);
+        let CarriedDetectors {
+            beat_detector,
+            mut downbeat_tracker,
+            prefired_downbeat,
+            key_detector,
+            normalizer,
+            mut smoother,
+        } = carried;
+        if fresh.downbeat_sidecar.is_some() {
+            downbeat_tracker.enable_debug();
+        }
+        smoother.restart(&STRUCTURE_OUTPUTS);
+        fresh.smoother = smoother;
+        fresh.beat_detector = beat_detector;
+        fresh.downbeat_tracker = downbeat_tracker;
+        fresh.prefired_downbeat = prefired_downbeat;
+        fresh.key_detector = key_detector;
+        fresh.normalizer = normalizer;
+        fresh
+    }
+
+    /// GH #68: what the next device's chain keeps. The rest is dropped here.
+    pub fn into_carried(self) -> CarriedDetectors {
+        CarriedDetectors {
+            beat_detector: self.beat_detector,
+            downbeat_tracker: self.downbeat_tracker,
+            prefired_downbeat: self.prefired_downbeat,
+            key_detector: self.key_detector,
+            normalizer: self.normalizer,
+            smoother: self.smoother,
+        }
+    }
+
+    /// The drop machine's state, for tests that check it starts cold.
+    #[cfg(test)]
+    pub(crate) fn drop_trace(&self) -> super::structure::DropTrace {
+        self.structure_tracker.drop_trace()
     }
 
     /// #80: fire beats, downbeats and the beat/bar phase this much early, seconds — the
