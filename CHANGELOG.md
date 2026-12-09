@@ -12,6 +12,7 @@
 
 ### Fixed
 - **Switching the audio input no longer restarts tempo and key.** A device switch or an automatic reconnect read 0 BPM for about 4.5 s while the analysis re-converged. Tempo, key and the adaptive ranges now carry over when the new device runs at the same sample rate. Build-up, section and drop-like state start fresh on the new input.
+- **The drop-like warning no longer stays on through a pause.** It held 'imminent' through a pause in playback or a silent gap between tracks, for up to 24 bars. A second of silence now ends it. Drop-like fires are unchanged.
 - **Switching the camera backend no longer drops network streams.** Changing between the native and FFmpeg backends stopped every live stream along with the cameras, and a connected sender had to reconnect, about 6 seconds.
 - **Two network streams with the same name no longer share a status light.** Both showed the first stream's light and words on the settings page and in the web remote, though only the first is opened. The second now shows as not listening.
 - **The web remote reads the whole request before answering.** A request that arrived in more than one piece was answered from the first piece alone, which could send it to the wrong page or cut the connection.
