@@ -900,15 +900,7 @@ impl App {
                     .filter(|c| c.device_name() == s.name)
                     .find_map(|c| c.stream_status())
                     .unwrap_or((StreamLight::Down, NOT_LISTENING.to_string()));
-                crate::web::state::StreamInfo {
-                    name: s.name.clone(),
-                    light: match light {
-                        StreamLight::Connected => "connected",
-                        StreamLight::Waiting => "waiting",
-                        StreamLight::Down => "down",
-                    },
-                    status,
-                }
+                crate::web::state::StreamInfo::new(&s.name, light, status)
             })
             .collect();
         #[cfg(not(feature = "webcam"))]

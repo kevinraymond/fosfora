@@ -31,6 +31,24 @@ pub struct StreamInfo {
     pub status: String,
 }
 
+#[cfg(feature = "webcam")]
+impl StreamInfo {
+    /// A stream as the header shows it, from the light and words the
+    /// settings page shows.
+    pub fn new(name: &str, light: crate::media::stream::StreamLight, status: String) -> Self {
+        use crate::media::stream::StreamLight;
+        Self {
+            name: name.to_string(),
+            light: match light {
+                StreamLight::Connected => "connected",
+                StreamLight::Waiting => "waiting",
+                StreamLight::Down => "down",
+            },
+            status,
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub struct EffectInfo {
     pub index: usize,
@@ -574,5 +592,58 @@ mod tests {
         assert_eq!(presets.len(), 2);
         assert!(presets[0]["builtin"].as_bool().unwrap());
         assert!(!presets[1]["builtin"].as_bool().unwrap());
+    }
+
+    fn full_state_with(streams: Vec<StreamInfo>) -> serde_json::Value {
+        let json = build_full_state(&[], &[], 0, &[], &PresetStore::new(), false, streams);
+        serde_json::from_str(&json).unwrap()
+    }
+
+    /// The header's stream lights read `streams` from the full state: the
+    /// name, the light and the words of each.
+    #[test]
+    fn full_state_carries_the_network_streams() {
+        let stream = |name: &str, light, status: &str| StreamInfo {
+            name: name.into(),
+            light,
+            status: status.into(),
+        };
+        let v = full_state_with(vec![
+            stream("Stage", "connected", "Live, 1920x1080"),
+            stream("Crowd", "waiting", "Waiting for the sender"),
+            stream("Booth", "down", "Not listening"),
+        ]);
+        assert_eq!(v["type"], "state");
+        assert_eq!(
+            v["streams"],
+            serde_json::json!([
+                {"name": "Stage", "light": "connected", "status": "Live, 1920x1080"},
+                {"name": "Crowd", "light": "waiting", "status": "Waiting for the sender"},
+                {"name": "Booth", "light": "down", "status": "Not listening"},
+            ])
+        );
+    }
+
+    /// No stream still sends the field: the page hides the lights on an
+    /// empty list, and a missing field would hide them for good.
+    #[test]
+    fn full_state_without_streams_sends_an_empty_list() {
+        let v = full_state_with(Vec::new());
+        assert_eq!(v["streams"], serde_json::json!([]));
+    }
+
+    #[cfg(feature = "webcam")]
+    #[test]
+    fn a_stream_light_is_sent_as_the_word_the_page_styles() {
+        use crate::media::stream::StreamLight;
+        let word = |light| StreamInfo::new("Stage", light, "Live".into()).light;
+        assert_eq!(word(StreamLight::Down), "down");
+        assert_eq!(word(StreamLight::Waiting), "waiting");
+        assert_eq!(word(StreamLight::Connected), "connected");
+        let info = StreamInfo::new("Stage", StreamLight::Connected, "Live".into());
+        assert_eq!(
+            (info.name.as_str(), info.status.as_str()),
+            ("Stage", "Live")
+        );
     }
 }
