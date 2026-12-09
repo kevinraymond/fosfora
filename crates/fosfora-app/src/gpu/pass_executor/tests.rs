@@ -2633,6 +2633,8 @@ fn frost_wander_is_integrated_not_multiplied_by_uptime() {
     rig.check_production_build(&frost);
 
     const DT: f32 = 1.0 / 60.0;
+    // Mid-range for the shader's zcr mapping, so zcr_x is 0.5 and moves with zcr.
+    const STEADY_ZCR: f32 = 0.65;
     let mut store = crate::params::ParamStore::new();
     store.load_from_defs(&frost.inputs);
     let slots = layout(&frost.inputs, &frost.rates).expect("rates layout");
@@ -2647,7 +2649,9 @@ fn frost_wander_is_integrated_not_multiplied_by_uptime() {
         for f in 1..=WARM {
             let mut p = store.pack_to_buffer();
             rates.advance(&mut p, DT);
-            last = rig.frame(&mut ex, &rig.uniforms(T + f as f32 * DT, DT, p));
+            let mut u = rig.uniforms(T + f as f32 * DT, DT, p);
+            u.zcr = STEADY_ZCR;
+            last = rig.frame(&mut ex, &u);
         }
         let mut p = store.pack_to_buffer();
         rates.advance(&mut p, DT);
@@ -2655,8 +2659,11 @@ fn frost_wander_is_integrated_not_multiplied_by_uptime() {
         u.zcr = zcr_next;
         (last, rig.frame(&mut ex, &u))
     };
-    let (a, motion_px) = run(0.2);
-    let (a2, nudged_px) = run(0.21);
+    // The shader maps zcr through clamp((zcr - 0.45) * 2.5, 0, 1). Both values
+    // have to sit inside the live part of that range, or the nudge moves nothing
+    // and this passes with the strobe back.
+    let (a, motion_px) = run(STEADY_ZCR);
+    let (a2, nudged_px) = run(STEADY_ZCR + 0.01);
     let floor = block_diff(&a, &a2, rig.w, rig.h);
     let motion = block_diff(&a, &motion_px, rig.w, rig.h);
     let jump = block_diff(&a, &nudged_px, rig.w, rig.h);
@@ -2685,12 +2692,14 @@ fn frost_wander_is_integrated_not_multiplied_by_uptime() {
     for f in 0..frames {
         let mut p = store.pack_to_buffer();
         rates.advance(&mut p, DT);
-        let _ = rig.frame(&mut ex, &rig.uniforms(f as f32 * DT, DT, p));
+        let mut u = rig.uniforms(f as f32 * DT, DT, p);
+        u.zcr = STEADY_ZCR;
+        let _ = rig.frame(&mut ex, &u);
     }
-    // Default params, flatness 0.5, zcr 0.2 -> the shader's own formula.
+    // Default params, flatness 0.5, zcr 0.65 -> the shader's own formula.
     let p = store.pack_to_buffer();
     let (morph_bias, reactivity) = (p[1], p[7]);
-    let zcr_x = (0.2f32 * 2.5).min(1.0);
+    let zcr_x = ((STEADY_ZCR - 0.45) * 2.5).clamp(0.0, 1.0);
     let m = (0.5 + (0.5 - 0.5) * reactivity + morph_bias).clamp(0.0, 1.0);
     let agitation = 0.15 + m * (0.6 + zcr_x * 2.0);
     let wrap = 200.0 * std::f64::consts::PI;
@@ -2878,8 +2887,9 @@ fn fluvid_probe() {
         let mut px = vec![0u8; (w * h * 4) as usize];
         for y in 0..h {
             for x in 0..w {
-                let mut n =
-                    (x * 73_856_093) ^ (y * 19_349_663) ^ ((tick + seed * 7919) * 83_492_791);
+                let mut n = x.wrapping_mul(73_856_093)
+                    ^ y.wrapping_mul(19_349_663)
+                    ^ (tick + seed * 7919).wrapping_mul(83_492_791);
                 n = (n ^ (n >> 13)).wrapping_mul(0x5bd1_e995);
                 let noise = ((n >> 24) % 13) as i32 - 6;
                 let (dx, dy) = (x as f32 - cx, y as f32 - cy);
