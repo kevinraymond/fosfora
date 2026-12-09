@@ -12,12 +12,14 @@
 
 mod layer;
 mod output;
+mod particle;
 mod preset;
 mod recording;
 mod scene;
 
 pub use layer::LayerCommand;
 pub use output::{OutputCommand, Stream};
+pub use particle::{ParticleCommand, ParticleSetting, VideoTransport};
 pub use preset::PresetCommand;
 pub use recording::{RecordingCommand, RecordingSetting};
 pub use scene::{SceneCommand, TimelineEdit};
@@ -29,6 +31,7 @@ use crate::app::App;
 pub enum UiCommand {
     Layer(LayerCommand),
     Output(OutputCommand),
+    Particle(ParticleCommand),
     Preset(PresetCommand),
     Recording(RecordingCommand),
     Scene(SceneCommand),
@@ -79,6 +82,7 @@ impl App {
         match command {
             UiCommand::Layer(c) => layer::apply(self, c),
             UiCommand::Output(c) => output::apply(self, c),
+            UiCommand::Particle(c) => particle::apply(self, c),
             UiCommand::Preset(c) => preset::apply(self, c),
             UiCommand::Recording(c) => recording::apply(self, c),
             UiCommand::Scene(c) => scene::apply(self, c),

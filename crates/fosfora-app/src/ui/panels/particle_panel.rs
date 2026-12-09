@@ -1,6 +1,8 @@
 use egui::{RichText, Ui};
 
+use crate::commands::{self, ParticleCommand, ParticleSetting, VideoTransport};
 use crate::gpu::particle::ParticleSourceKind;
+use crate::gpu::particle::types::ModelSampleDef;
 use crate::ui::theme::colors::theme_colors;
 use crate::ui::theme::tokens::*;
 use crate::ui::widgets::rows;
@@ -255,8 +257,7 @@ pub fn draw_particle_panel(ui: &mut Ui, info: &ParticleInfo) {
                 .on_hover_text("Load a 3DGS capture (.ply or .splat)")
                 .clicked()
             {
-                ui.ctx()
-                    .data_mut(|d| d.insert_temp(egui::Id::new("splat_load_scene"), true));
+                commands::send(ui.ctx(), ParticleCommand::LoadSplatScene);
             }
 
             if info.splat_demo_downloading {
@@ -277,8 +278,7 @@ pub fn draw_particle_panel(ui: &mut Ui, info: &ParticleInfo) {
                     ))
                     .clicked()
                 {
-                    ui.ctx()
-                        .data_mut(|d| d.insert_temp(egui::Id::new("splat_download_demo"), true));
+                    commands::send(ui.ctx(), ParticleCommand::DownloadSplatDemo);
                 }
             }
         });
@@ -320,9 +320,10 @@ pub fn draw_particle_panel(ui: &mut Ui, info: &ParticleInfo) {
                     }
                 });
             if !selected_builtin.is_empty() {
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(egui::Id::new("particle_select_builtin"), selected_builtin);
-                });
+                commands::send(
+                    ui.ctx(),
+                    ParticleCommand::SelectBuiltinImage(selected_builtin),
+                );
             }
 
             if ui
@@ -334,8 +335,7 @@ pub fn draw_particle_panel(ui: &mut Ui, info: &ParticleInfo) {
                 .on_hover_text("Load a still, GIF or animated WebP as the source")
                 .clicked()
             {
-                ui.ctx()
-                    .data_mut(|d| d.insert_temp(egui::Id::new("particle_load_image"), true));
+                commands::send(ui.ctx(), ParticleCommand::LoadImage);
             }
 
             #[cfg(feature = "video")]
@@ -348,8 +348,7 @@ pub fn draw_particle_panel(ui: &mut Ui, info: &ParticleInfo) {
                 .on_hover_text("Load a video file as the source (needs ffmpeg on PATH)")
                 .clicked()
             {
-                ui.ctx()
-                    .data_mut(|d| d.insert_temp(egui::Id::new("particle_load_video"), true));
+                commands::send(ui.ctx(), ParticleCommand::LoadVideo);
             }
 
             // Live camera source. main.rs has handled `particle_webcam` all along, and
@@ -365,8 +364,7 @@ pub fn draw_particle_panel(ui: &mut Ui, info: &ParticleInfo) {
                 .on_hover_text("Use the live camera as the source")
                 .clicked()
             {
-                ui.ctx()
-                    .data_mut(|d| d.insert_temp(egui::Id::new("particle_webcam"), true));
+                commands::send(ui.ctx(), ParticleCommand::UseWebcam(None));
             }
 
             // 3D model source (#1993). Rendered to a frame and sampled like an
@@ -382,8 +380,7 @@ pub fn draw_particle_panel(ui: &mut Ui, info: &ParticleInfo) {
                 )
                 .clicked()
             {
-                ui.ctx()
-                    .data_mut(|d| d.insert_temp(egui::Id::new("particle_load_model"), true));
+                commands::send(ui.ctx(), ParticleCommand::LoadModel);
             }
         });
 
@@ -424,12 +421,10 @@ pub fn draw_particle_panel(ui: &mut Ui, info: &ParticleInfo) {
                                 .clicked()
                                 && !selected
                             {
-                                ui.ctx().data_mut(|d| {
-                                    d.insert_temp(
-                                        egui::Id::new("particle_webcam_device"),
-                                        name.clone(),
-                                    );
-                                });
+                                commands::send(
+                                    ui.ctx(),
+                                    ParticleCommand::UseWebcam(Some(name.clone())),
+                                );
                             }
                         }
                     });
@@ -534,8 +529,20 @@ pub fn draw_particle_panel(ui: &mut Ui, info: &ParticleInfo) {
                 });
             }
             if committed {
-                ui.ctx()
-                    .data_mut(|d| d.insert_temp(egui::Id::new("particle_model_pose"), pose));
+                commands::send(
+                    ui.ctx(),
+                    ParticleCommand::ModelPose(ModelSampleDef {
+                        yaw_degrees: pose[0],
+                        pitch_degrees: pose[1],
+                        scale: pose[2],
+                        ambient: pose[3],
+                        light_mix: pose[4],
+                        light_x: pose[5],
+                        light_y: pose[6],
+                        light_z: pose[7],
+                        ray_strength: pose[8],
+                    }),
+                );
             }
         }
 
@@ -552,9 +559,7 @@ pub fn draw_particle_panel(ui: &mut Ui, info: &ParticleInfo) {
                     )
                     .clicked()
                 {
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(egui::Id::new("particle_video_playing"), !info.video_playing);
-                    });
+                    commands::send(ui.ctx(), VideoTransport::Playing(!info.video_playing));
                 }
                 let loop_label = if info.video_looping {
                     "Loop: On"
@@ -568,9 +573,7 @@ pub fn draw_particle_panel(ui: &mut Ui, info: &ParticleInfo) {
                     )
                     .clicked()
                 {
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(egui::Id::new("particle_video_looping"), !info.video_looping);
-                    });
+                    commands::send(ui.ctx(), VideoTransport::Looping(!info.video_looping));
                 }
             });
 
@@ -588,9 +591,7 @@ pub fn draw_particle_panel(ui: &mut Ui, info: &ParticleInfo) {
                         .custom_formatter(|v, _| format!("{:.1}x", v)),
                 );
                 if r.changed() {
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(egui::Id::new("particle_video_speed"), speed);
-                    });
+                    commands::send(ui.ctx(), VideoTransport::Speed(speed));
                 }
             });
 
@@ -619,9 +620,7 @@ pub fn draw_particle_panel(ui: &mut Ui, info: &ParticleInfo) {
                         .color(tc.text_secondary),
                     );
                     if r.changed() {
-                        ui.ctx().data_mut(|d| {
-                            d.insert_temp(egui::Id::new("particle_video_seek"), pos as f64);
-                        });
+                        commands::send(ui.ctx(), VideoTransport::Seek(pos as f64));
                     }
                 });
             }
@@ -1067,16 +1066,14 @@ pub fn draw_particle_panel(ui: &mut Ui, info: &ParticleInfo) {
         .show_slider(ui, &mut emit_rate, 10.0..=emit_max)
         .changed
     {
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(egui::Id::new("particle_emit_rate"), emit_rate));
+        commands::send(ui.ctx(), ParticleSetting::EmitRate(emit_rate));
     }
     if rows::ParamRow::new("Burst")
         .live(live.burst_on_beat.map(f64::from))
         .show_slider(ui, &mut burst, 0..=burst_max)
         .changed
     {
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(egui::Id::new("particle_burst"), burst));
+        commands::send(ui.ctx(), ParticleSetting::BurstOnBeat(burst));
     }
     if rows::ParamRow::new("Lifetime")
         .formatter(|v| format!("{v:.1}s"))
@@ -1084,8 +1081,7 @@ pub fn draw_particle_panel(ui: &mut Ui, info: &ParticleInfo) {
         .show_slider(ui, &mut lifetime, 0.5..=life_max)
         .changed
     {
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(egui::Id::new("particle_lifetime"), lifetime));
+        commands::send(ui.ctx(), ParticleSetting::Lifetime(lifetime));
     }
     if rows::ParamRow::new("Speed")
         .logarithmic(speed_log)
@@ -1094,8 +1090,7 @@ pub fn draw_particle_panel(ui: &mut Ui, info: &ParticleInfo) {
         .show_slider(ui, &mut speed, speed_min..=speed_max)
         .changed
     {
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(egui::Id::new("particle_speed"), speed));
+        commands::send(ui.ctx(), ParticleSetting::Speed(speed));
     }
     if rows::ParamRow::new("Size")
         .logarithmic(true)
@@ -1104,8 +1099,7 @@ pub fn draw_particle_panel(ui: &mut Ui, info: &ParticleInfo) {
         .show_slider(ui, &mut size, size_min..=size_max)
         .changed
     {
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(egui::Id::new("particle_size"), size));
+        commands::send(ui.ctx(), ParticleSetting::Size(size));
     }
     if rows::ParamRow::new("Drag")
         .formatter(|v| format!("{v:.3}"))
@@ -1113,8 +1107,7 @@ pub fn draw_particle_panel(ui: &mut Ui, info: &ParticleInfo) {
         .show_slider(ui, &mut drag, drag_min..=1.0)
         .changed
     {
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(egui::Id::new("particle_drag"), drag));
+        commands::send(ui.ctx(), ParticleSetting::Drag(drag));
     }
     // Trail length: 0/1 = off (drop to short/no trails to judge trajectories).
     // Always shown so the user can turn trails on for an effect that ships without.
@@ -1129,8 +1122,7 @@ pub fn draw_particle_panel(ui: &mut Ui, info: &ParticleInfo) {
         .show_slider(ui, &mut trail_len, 0..=32)
         .changed
     {
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(egui::Id::new("particle_trail_length"), trail_len));
+        commands::send(ui.ctx(), ParticleSetting::TrailLength(trail_len));
     }
 }
 
