@@ -3,6 +3,11 @@
 <!-- Release workflow extracts notes between ## vX.Y.Z headers via awk. -->
 <!-- Keep the "## vX.Y.Z — date" format for automatic release notes. -->
 
+## Unreleased
+
+### Security
+- **`url` and `serde_json` updated (RUSTSEC-2026-0592, RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659).** The advisories cover a stack overflow on nested `blob:` URLs and three JSON parsing faults, one of them a stack overflow on deeply nested untrusted input. `url` goes to 2.5.9 and `serde_json` to 1.0.157.
+
 ## v2.9.0 — 2026-11-19
 
 ### Added
