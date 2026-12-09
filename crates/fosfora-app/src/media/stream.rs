@@ -23,9 +23,11 @@ const RETRY: Duration = Duration::from_secs(2);
 /// reconnects at once finds it listening.
 const REOPEN: Duration = Duration::from_millis(200);
 
-/// What a stream switched on but not opened says: it failed to start, or a
-/// camera has its name. The settings page and the web remote both show it.
-pub const NOT_LISTENING: &str = "Not listening: FFmpeg is missing, or a camera has this name";
+/// What a stream switched on but not opened says: it failed to start, or a camera
+/// or an earlier stream has its name. The settings page and the web remote both
+/// show it.
+pub const NOT_LISTENING: &str =
+    "Not listening: FFmpeg is missing, or a camera or another stream has this name";
 
 /// What a stream that is switched off, or has no name or address, says.
 pub const OFF: &str = "Off";
