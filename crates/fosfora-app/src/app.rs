@@ -891,17 +891,9 @@ impl App {
             .settings
             .rtmp_streams
             .iter()
-            .filter(|s| s.is_usable())
-            .map(|s| {
-                use crate::media::stream::{NOT_LISTENING, StreamLight};
-                let (light, status) = self
-                    .webcam_captures
-                    .iter()
-                    .filter(|c| c.device_name() == s.name)
-                    .find_map(|c| c.stream_status())
-                    .unwrap_or((StreamLight::Down, NOT_LISTENING.to_string()));
-                crate::web::state::StreamInfo::new(&s.name, light, status)
-            })
+            .zip(self.stream_lights())
+            .filter(|(s, _)| s.is_usable())
+            .map(|(s, (light, status))| crate::web::state::StreamInfo::new(&s.name, light, status))
             .collect();
         #[cfg(not(feature = "webcam"))]
         let streams = Vec::new();
@@ -2560,6 +2552,22 @@ impl App {
                     .find(|s| s.is_usable() && s.name == device_name)
             })
             .flatten()
+    }
+
+    /// The light and words of each network stream in the settings, in their
+    /// order.
+    #[cfg(feature = "webcam")]
+    pub fn stream_lights(&self) -> Vec<(crate::media::stream::StreamLight, String)> {
+        crate::media::stream::lights(
+            &self.settings.rtmp_streams,
+            &self.webcam_stream_names,
+            |name| {
+                self.webcam_captures
+                    .iter()
+                    .filter(|c| c.device_name() == name)
+                    .find_map(|c| c.stream_status())
+            },
+        )
     }
 
     /// Replace the network streams offered as cameras, and remember them.

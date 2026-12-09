@@ -1828,15 +1828,6 @@ impl ApplicationHandler for FosforaApp {
 
                 #[cfg(feature = "webcam")]
                 {
-                    // Where each stream in use stands, for the settings page.
-                    let status: crate::ui::setup::StreamStatuses = app
-                        .webcam_captures
-                        .iter()
-                        .filter_map(|c| Some((c.device_name().to_string(), c.stream_status()?)))
-                        .collect();
-                    app.egui_overlay.context().data_mut(|d| {
-                        d.insert_temp(egui::Id::new("rtmp_stream_status"), status);
-                    });
                     let streams: Option<Vec<crate::settings::RtmpStream>> = app
                         .egui_overlay
                         .context()
@@ -1844,6 +1835,13 @@ impl ApplicationHandler for FosforaApp {
                     if let Some(streams) = streams {
                         app.set_rtmp_streams(streams);
                     }
+                    // Where each stream stands, for the settings page. After
+                    // the change above, so the list lines up with the
+                    // settings the page draws next.
+                    let status: crate::ui::setup::StreamStatuses = app.stream_lights();
+                    app.egui_overlay.context().data_mut(|d| {
+                        d.insert_temp(egui::Id::new("rtmp_stream_status"), status);
+                    });
                 }
 
                 // Handle audio device switch from UI

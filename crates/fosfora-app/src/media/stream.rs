@@ -27,6 +27,9 @@ const REOPEN: Duration = Duration::from_millis(200);
 /// camera has its name. The settings page and the web remote both show it.
 pub const NOT_LISTENING: &str = "Not listening: FFmpeg is missing, or a camera has this name";
 
+/// What a stream that is switched off, or has no name or address, says.
+pub const OFF: &str = "Off";
+
 /// What a stream's status light shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StreamLight {
@@ -36,6 +39,39 @@ pub enum StreamLight {
     Waiting,
     /// Green: the sender is connected.
     Connected,
+}
+
+/// The light and words of each of `streams`, in their order, for the
+/// settings page and the web remote.
+///
+/// `listed` holds the names the streams are listed under among the cameras
+/// (`settings::stream_names`) and `status` says where the open stream of a
+/// name stands. A name is opened once, for the first stream switched on that
+/// has it. A later stream of the same name, or one named like a camera, is
+/// not listening, whatever the stream that has the name is doing.
+pub fn lights(
+    streams: &[RtmpStream],
+    listed: &[String],
+    status: impl Fn(&str) -> Option<(StreamLight, String)>,
+) -> Vec<(StreamLight, String)> {
+    streams
+        .iter()
+        .enumerate()
+        .map(|(i, stream)| {
+            if !stream.is_usable() {
+                return (StreamLight::Down, OFF.to_string());
+            }
+            let opened = listed.contains(&stream.name)
+                && streams
+                    .iter()
+                    .position(|s| s.is_usable() && s.name == stream.name)
+                    == Some(i);
+            opened
+                .then(|| status(&stream.name))
+                .flatten()
+                .unwrap_or((StreamLight::Down, NOT_LISTENING.to_string()))
+        })
+        .collect()
 }
 
 /// A network stream (RTMP, or anything else ffmpeg opens by URL) read as a
@@ -399,6 +435,47 @@ mod tests {
             enabled: true,
             listen,
         }
+    }
+
+    /// Two streams named alike: only the first is opened, so the second
+    /// must not show the first one's green light (#3688).
+    #[test]
+    fn a_stream_whose_name_is_taken_is_not_listening() {
+        let named = |name: &str, enabled: bool| RtmpStream {
+            name: name.into(),
+            enabled,
+            ..stream(false)
+        };
+        let streams = [
+            named("FaceTime", true),
+            named("Stage", false),
+            named("Stage", true),
+            named("Stage", true),
+            named("Crowd", true),
+            named("Booth", true),
+        ];
+        // As the app has them: a camera is called FaceTime, and Booth is
+        // listed but failed to start.
+        let listed = crate::settings::stream_names(&streams, &["FaceTime"]);
+        let listed: Vec<String> = listed.into_iter().map(str::to_string).collect();
+        let live = || Some((StreamLight::Connected, "Live, 1920x1080".to_string()));
+        let status = |name: &str| match name {
+            "Stage" => live(),
+            "Crowd" => Some((StreamLight::Waiting, "Waiting".to_string())),
+            _ => None,
+        };
+        let not_listening = (StreamLight::Down, NOT_LISTENING.to_string());
+        assert_eq!(
+            lights(&streams, &listed, status),
+            [
+                not_listening.clone(),
+                (StreamLight::Down, OFF.to_string()),
+                live().unwrap(),
+                not_listening.clone(),
+                (StreamLight::Waiting, "Waiting".to_string()),
+                not_listening,
+            ]
+        );
     }
 
     #[test]

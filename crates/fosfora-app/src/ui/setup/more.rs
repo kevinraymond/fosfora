@@ -232,9 +232,10 @@ fn committed_text(
 #[cfg(feature = "webcam")]
 use crate::media::stream::StreamLight;
 
-/// Where each stream in use stands, by name, as `main.rs` publishes it.
+/// The light and words of each stream in the settings, in their order, as
+/// `main.rs` publishes them.
 #[cfg(feature = "webcam")]
-pub type StreamStatuses = Vec<(String, (StreamLight, String))>;
+pub type StreamStatuses = Vec<(StreamLight, String)>;
 
 /// A stream's status light: red when it is not listening, yellow while it
 /// waits for the sender, green once the sender is connected. The words
@@ -257,19 +258,18 @@ fn stream_light(ui: &mut Ui, light: StreamLight, words: &str) {
 fn stream_rows(ui: &mut Ui, streams: &[crate::settings::RtmpStream]) {
     let mut edited = streams.to_vec();
     let mut removed = None;
-    // Published every frame by main.rs, for the streams something shows.
+    // Published every frame by main.rs, one per stream.
     let status: StreamStatuses = ui
         .ctx()
         .data(|d| d.get_temp(egui::Id::new("rtmp_stream_status")))
         .unwrap_or_default();
     for (i, stream) in edited.iter_mut().enumerate() {
-        // Every stream switched on is opened; one that is not has failed to
-        // start or shares its name with a camera.
-        let state = status.iter().find(|(name, _)| *name == stream.name);
-        let (light, words) = match state {
-            Some((_, (light, words))) => (*light, words.as_str()),
+        // Looked up by place, not by name: a stream named like an earlier
+        // one is not opened and must not show that one's light.
+        let (light, words) = match status.get(i) {
+            Some((light, words)) => (*light, words.as_str()),
             None if stream.is_usable() => (StreamLight::Down, crate::media::stream::NOT_LISTENING),
-            None => (StreamLight::Down, "Off"),
+            None => (StreamLight::Down, crate::media::stream::OFF),
         };
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut stream.enabled, "")
