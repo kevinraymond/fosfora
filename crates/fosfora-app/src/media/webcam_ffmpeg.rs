@@ -180,6 +180,19 @@ impl FfmpegCapture {
 
     /// Stop capture: end ffmpeg, which releases the camera and wakes the
     /// thread out of its read.
+    /// A capture that reads nothing, for tests of what holds captures.
+    #[cfg(test)]
+    pub(crate) fn idle(device_name: &str) -> Self {
+        Self {
+            frame_rx: crossbeam_channel::bounded(1).1,
+            shutdown: Arc::new(AtomicBool::new(false)),
+            thread: None,
+            child: Arc::new(Mutex::new(None)),
+            device_name: device_name.to_string(),
+            resolution: (1280, 720),
+        }
+    }
+
     pub fn stop(&mut self) {
         self.shutdown.store(true, Ordering::Relaxed);
         if let Some(mut child) = self.child.lock().ok().and_then(|mut c| c.take()) {

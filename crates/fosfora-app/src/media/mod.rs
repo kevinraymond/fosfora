@@ -75,6 +75,13 @@ impl WebcamBackend {
         }
     }
 
+    /// Stop every camera among `captures` and leave the network streams
+    /// running. A stream is read the same way under either camera backend,
+    /// so switching the backend has no reason to make its sender reconnect.
+    pub fn stop_cameras(captures: &mut Vec<Self>) {
+        captures.retain(|c| c.stream_config().is_some());
+    }
+
     /// Start capture using the native (nokhwa) backend.
     pub fn start_native(device_name: &str, resolution: Option<(u32, u32)>) -> Result<Self, String> {
         webcam::WebcamCapture::start(device_name, resolution).map(Self::Native)
@@ -812,6 +819,28 @@ fn compute_media_uniforms(
 #[cfg(all(test, feature = "webcam"))]
 mod tests {
     use super::*;
+
+    /// Switching the camera backend stopped the network streams as well,
+    /// and a connected sender had to reconnect (#3607).
+    #[cfg(feature = "webcam")]
+    #[test]
+    fn stopping_the_cameras_leaves_streams_running() {
+        let stage = crate::settings::RtmpStream {
+            name: "Stage".into(),
+            url: "rtmp://127.0.0.1/live/stage".into(),
+            enabled: true,
+            listen: true,
+        };
+        let mut captures = vec![
+            WebcamBackend::Ffmpeg(webcam_ffmpeg::FfmpegCapture::idle("FaceTime")),
+            WebcamBackend::Stream(stream::StreamCapture::idle(&stage)),
+            WebcamBackend::Ffmpeg(webcam_ffmpeg::FfmpegCapture::idle("Capture card")),
+        ];
+        WebcamBackend::stop_cameras(&mut captures);
+        let left: Vec<&str> = captures.iter().map(WebcamBackend::device_name).collect();
+        assert_eq!(left, ["Stage"]);
+        assert_eq!(captures[0].stream_config(), Some(&stage));
+    }
 
     /// A camera layer switched to a camera of another resolution wrote the
     /// new frames into the old-sized texture, a validation error that ends

@@ -2578,6 +2578,14 @@ impl App {
         self.settings.rtmp_streams = streams;
         self.settings.save();
         self.refresh_webcam_devices();
+        self.stop_changed_streams();
+        self.start_rtmp_streams();
+    }
+
+    /// Stop every stream capture the settings no longer list as it was
+    /// started: changed, removed, switched off, or its name now a camera's.
+    #[cfg(feature = "webcam")]
+    fn stop_changed_streams(&mut self) {
         let current: Vec<bool> = self
             .webcam_captures
             .iter()
@@ -2589,6 +2597,21 @@ impl App {
         let mut current = current.into_iter();
         self.webcam_captures
             .retain(|_| current.next().unwrap_or(true));
+    }
+
+    /// Switch the cameras between the native and the FFmpeg backend, and
+    /// remember the choice. Cameras stop until something shows them again.
+    /// Network streams do not depend on the backend and keep running, so a
+    /// connected sender stays connected.
+    #[cfg(feature = "webcam")]
+    pub fn set_webcam_backend(&mut self, use_ffmpeg: bool) {
+        WebcamBackend::stop_cameras(&mut self.webcam_captures);
+        self.use_ffmpeg_webcam = use_ffmpeg;
+        self.settings.use_ffmpeg_webcam = use_ffmpeg;
+        self.settings.save();
+        // The other backend can list a camera under a stream's name.
+        self.refresh_webcam_devices();
+        self.stop_changed_streams();
         self.start_rtmp_streams();
     }
 

@@ -1803,14 +1803,7 @@ impl ApplicationHandler for FosforaApp {
                                 std::time::Instant::now(),
                             ));
                         } else {
-                            // Stop any active capture
-                            app.webcam_captures.clear();
-                            app.use_ffmpeg_webcam = use_ffmpeg;
-                            app.settings.use_ffmpeg_webcam = use_ffmpeg;
-                            app.settings.save();
-                            // Refresh device list with new backend
-                            app.refresh_webcam_devices();
-                            app.start_rtmp_streams();
+                            app.set_webcam_backend(use_ffmpeg);
                             let backend = if use_ffmpeg { "FFmpeg" } else { "native" };
                             let device_count = app.webcam_devices.len();
                             log::info!(

@@ -140,6 +140,24 @@ impl StreamCapture {
         })
     }
 
+    /// A capture that reads nothing, for tests of what holds captures.
+    #[cfg(test)]
+    pub(crate) fn idle(config: &RtmpStream) -> Self {
+        Self {
+            frame_rx: crossbeam_channel::bounded(1).1,
+            shutdown: Arc::new(AtomicBool::new(false)),
+            thread: None,
+            child: Arc::new(Mutex::new(None)),
+            size: Arc::new((
+                AtomicU32::new(ASSUMED_SIZE.0),
+                AtomicU32::new(ASSUMED_SIZE.1),
+            )),
+            status: Arc::new(Mutex::new((StreamLight::Down, String::new()))),
+            device_name: config.name.clone(),
+            config: config.clone(),
+        }
+    }
+
     /// Non-blocking read of the latest frame.
     pub fn try_recv_frame(&self) -> Option<WebcamFrame> {
         let mut latest = None;
