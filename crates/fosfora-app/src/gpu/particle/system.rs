@@ -1751,9 +1751,6 @@ impl ParticleSystem {
         self.uniforms.max_particles = self.max_particles;
         self.uniforms.emit_count = emit_count;
 
-        // Track previous emitter position for velocity inheritance
-        self.uniforms.prev_emitter_pos = self.uniforms.emitter_pos;
-
         // Emitter config from def
         self.uniforms.emitter_pos = self.def.emitter.position;
         self.uniforms.emitter_radius = self.def.emitter.radius;
@@ -1808,7 +1805,6 @@ impl ParticleSystem {
         self.uniforms.speed_variance = self.def.speed_variance;
         self.uniforms.life_variance = self.def.life_variance;
         self.uniforms.size_variance = self.def.size_variance;
-        self.uniforms.velocity_inherit = self.def.velocity_inherit;
 
         // Lifetime curves (pack Vec<f32> into [f32; 8] LUTs)
         self.uniforms.size_curve = pack_curve_lut(&self.def.size_curve);

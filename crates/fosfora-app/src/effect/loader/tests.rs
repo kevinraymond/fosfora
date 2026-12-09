@@ -240,6 +240,88 @@ fn uniform_block_layout_matches_rust() {
     }
 }
 
+/// `ParticleUniforms` in `particle_lib.wgsl` must put every field where the Rust
+/// struct does. Needs no GPU, unlike `particle_uniforms_wgsl_layout_matches_rust`.
+/// The fields listed sit after the spare slots that replaced `prev_emitter_pos`
+/// and `velocity_inherit`, so dropping a slot on one side only moves them.
+#[test]
+fn particle_uniforms_wgsl_offsets_match_rust() {
+    use crate::gpu::particle::types::ParticleUniforms;
+    use std::mem::offset_of;
+    let plib = include_str!("../../../../../assets/shaders/lib/particle_lib.wgsl");
+    let src = format!("{}\n{plib}", probe_libs());
+    let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{e}"));
+    let (members, span) = module
+        .types
+        .iter()
+        .find_map(|(_, ty)| match &ty.inner {
+            naga::TypeInner::Struct { members, span }
+                if ty.name.as_deref() == Some("ParticleUniforms") =>
+            {
+                Some((members.clone(), *span))
+            }
+            _ => None,
+        })
+        .expect("declares ParticleUniforms");
+    assert_eq!(span as usize, std::mem::size_of::<ParticleUniforms>());
+    let offset = |field: &str| {
+        members
+            .iter()
+            .find(|m| m.name.as_deref() == Some(field))
+            .unwrap_or_else(|| panic!("no member {field}"))
+            .offset as usize
+    };
+    macro_rules! same {
+        ($($wgsl:literal => $rust:ident),* $(,)?) => {
+            $(assert_eq!(offset($wgsl), offset_of!(ParticleUniforms, $rust), $wgsl);)*
+        };
+    }
+    same!(
+        "trail_length" => trail_length,
+        "trail_width" => trail_width,
+        "wind" => wind,
+        "vortex_center" => vortex_center,
+        "ground_bounce" => ground_bounce,
+        "noise_octaves" => noise_octaves,
+        "emitter_angle" => emitter_angle,
+        "size_variance" => size_variance,
+        "noise_speed" => noise_speed,
+        "dominant_chroma" => dominant_chroma,
+        "size_curve" => size_curve,
+        "spin_speed" => spin_speed,
+        "effect_params_0" => effect_params,
+        "mfcc" => mfcc,
+        "morph_progress" => morph_progress,
+        "splat_sh_degree" => splat_sh_degree,
+        "band_pan" => band_pan,
+        "trail_steps" => trail_steps,
+        "effect_params_2" => effect_params_hi,
+    );
+    // The offsets a sim compiled against the 992-byte layout expects.
+    assert_eq!(offset("wind"), 176);
+    assert_eq!(offset("noise_speed"), 248);
+    assert_eq!(offset("size_curve"), 256);
+}
+
+/// A `.pfx` written when `velocity_inherit` was a particle field still loads:
+/// the key is ignored.
+#[test]
+fn a_pfx_that_sets_velocity_inherit_still_loads() {
+    let json = r#"{
+        "name": "Old",
+        "shader": "old.wgsl",
+        "particles": {
+            "emitter": { "shape": "ring", "radius": 0.3 },
+            "speed_variance": 0.5,
+            "velocity_inherit": 0.7
+        }
+    }"#;
+    let fx: PfxEffect = serde_json::from_str(json).expect("an old .pfx loads");
+    let particles = fx.particles.expect("has a particles block");
+    assert!((particles.speed_variance - 0.5).abs() < 1e-6);
+    assert_eq!(particles.emitter.shape, "ring");
+}
+
 #[test]
 fn only_default_wgsl_declares_the_uniform_struct() {
     let shaders = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/shaders");

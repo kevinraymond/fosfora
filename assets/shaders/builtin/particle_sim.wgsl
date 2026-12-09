@@ -49,13 +49,7 @@ fn emit_particle(idx: u32) -> Particle {
     let speed_base = u.initial_speed;
     let speed_rand = 0.5 + 0.5 * hash(seed_base + 5.0);
     let speed = speed_base * mix(1.0, speed_rand, u.speed_variance);
-    var vel = vel_dir * speed;
-
-    // Emitter velocity inheritance
-    if u.velocity_inherit > 0.0 {
-        let emitter_vel = (u.emitter_pos - u.prev_emitter_pos) / max(u.delta_time, 0.001);
-        vel += emitter_vel * u.velocity_inherit;
-    }
+    let vel = vel_dir * speed;
 
     // Lifetime with variance
     let life = u.lifetime * mix(1.0, 0.5 + hash(seed_base + 9.0), u.life_variance);

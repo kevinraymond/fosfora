@@ -84,7 +84,10 @@ pub struct ParticleUniforms {
     // Trail params (16 bytes) [144..159]
     pub trail_length: u32,
     pub trail_width: f32,
-    pub prev_emitter_pos: [f32; 2], // previous frame emitter position for velocity inheritance
+    // Spare. These two slots held `prev_emitter_pos` until it was removed with
+    // `velocity_inherit`; they stay so that no later offset moves.
+    pub _pad_trail0: f32,
+    pub _pad_trail1: f32,
 
     // --- 160 bytes above ---
 
@@ -108,7 +111,7 @@ pub struct ParticleUniforms {
     pub speed_variance: f32,
     pub life_variance: f32,
     pub size_variance: f32,
-    pub velocity_inherit: f32,
+    pub _pad_emitter: f32, // spare, was `velocity_inherit`
     pub noise_speed: f32,
     pub dominant_chroma: f32,
 
@@ -914,9 +917,6 @@ pub struct ParticleDef {
     /// Size randomness (0-1)
     #[serde(default)]
     pub size_variance: f32,
-    /// Emitter motion inheritance (0-1)
-    #[serde(default)]
-    pub velocity_inherit: f32,
 
     // --- Phase 3: Curves + Spin + Color ---
     /// Size over lifetime curve (8 uniformly-spaced samples, 0-1)
@@ -1245,7 +1245,6 @@ mod tests {
         assert_eq!(def.noise_mode, 0);
         assert_eq!(def.emitter_spread, 0.0);
         assert_eq!(def.speed_variance, 0.0);
-        assert_eq!(def.velocity_inherit, 0.0);
         assert!(def.size_curve.is_empty());
         assert!(def.opacity_curve.is_empty());
         assert!(def.color_gradient.is_empty());

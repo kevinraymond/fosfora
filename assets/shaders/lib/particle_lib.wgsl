@@ -50,7 +50,8 @@ struct ParticleUniforms {
     // Trail params
     trail_length: u32,
     trail_width: f32,
-    prev_emitter_pos: vec2f,
+    _pad_trail0: f32,  // spare (was prev_emitter_pos); keeps later offsets in place
+    _pad_trail1: f32,
 
     // Wind + vortex + ground
     wind: vec2f,
@@ -72,7 +73,7 @@ struct ParticleUniforms {
     speed_variance: f32,
     life_variance: f32,
     size_variance: f32,
-    velocity_inherit: f32,
+    _pad_emitter: f32, // spare (was velocity_inherit)
     noise_speed: f32,
     dominant_chroma: f32,
 
