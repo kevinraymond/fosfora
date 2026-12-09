@@ -11,11 +11,13 @@
 //! the order of work within a frame.
 
 mod layer;
+mod output;
 mod preset;
 mod recording;
 mod scene;
 
 pub use layer::LayerCommand;
+pub use output::{OutputCommand, Stream};
 pub use preset::PresetCommand;
 pub use recording::{RecordingCommand, RecordingSetting};
 pub use scene::{SceneCommand, TimelineEdit};
@@ -26,6 +28,7 @@ use crate::app::App;
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiCommand {
     Layer(LayerCommand),
+    Output(OutputCommand),
     Preset(PresetCommand),
     Recording(RecordingCommand),
     Scene(SceneCommand),
@@ -75,6 +78,7 @@ impl App {
     pub fn apply(&mut self, command: UiCommand) {
         match command {
             UiCommand::Layer(c) => layer::apply(self, c),
+            UiCommand::Output(c) => output::apply(self, c),
             UiCommand::Preset(c) => preset::apply(self, c),
             UiCommand::Recording(c) => recording::apply(self, c),
             UiCommand::Scene(c) => scene::apply(self, c),

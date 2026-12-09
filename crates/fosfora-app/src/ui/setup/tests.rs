@@ -309,10 +309,13 @@ fn the_ndi_switch_sends_the_same_request() {
         .find(|r| (r.center().y - title.center().y).abs() < 12.0)
         .expect("a switch on the NDI row");
     h.click(switch.center());
-    let sent = h
-        .ctx
-        .data_mut(|d| d.remove_temp::<bool>(egui::Id::new("ndi_set_enabled")));
-    assert_eq!(sent, Some(false), "a click on On turns it off");
+    assert_eq!(
+        crate::commands::take_where(&h.ctx, |_| true),
+        vec![
+            crate::commands::OutputCommand::SetEnabled(crate::commands::Stream::Ndi, false).into()
+        ],
+        "a click on On turns it off"
+    );
 }
 
 // Kevin's live check: four switches at On, two of them waiting, and the

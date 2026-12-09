@@ -17,7 +17,7 @@
 use egui::{Context, RichText, Ui};
 
 use super::kit::{self, Status};
-use crate::commands::{self, RecordingCommand, RecordingSetting};
+use crate::commands::{self, OutputCommand, RecordingCommand, RecordingSetting, Stream};
 use crate::gpu::types::OutputResolution;
 use crate::recording::types::{Container, VideoCodec};
 use crate::settings::AlphaOutputMode;
@@ -176,8 +176,7 @@ pub fn page(ui: &mut Ui, s: &mut ShellState<'_>) {
                 running: i.running,
                 name: &i.sender_name,
                 name_label: "Sender name",
-                prefix: "spout",
-                name_key: "spout_sender_name",
+                stream: Stream::Spout,
                 resolution: i.resolution,
                 sent: (
                     i.output_width,
@@ -370,11 +369,8 @@ fn recording_block(ui: &mut Ui, r: &RecordingInfo) {
                 }
             });
             kit::row(ui, "Size", |ui| {
-                if let Some(i) = resolution_pick(ui, "v2_rec_res", c.resolution) {
-                    commands::send(
-                        ui.ctx(),
-                        RecordingSetting::Resolution(OutputResolution::ALL[i]),
-                    );
+                if let Some(r) = resolution_pick(ui, "v2_rec_res", c.resolution) {
+                    commands::send(ui.ctx(), RecordingSetting::Resolution(r));
                 }
                 let rates = ["30 fps".to_string(), "60 fps".to_string()];
                 let at = [30u32, 60].iter().position(|f| *f == c.fps);
@@ -442,13 +438,13 @@ fn recording_block(ui: &mut Ui, r: &RecordingInfo) {
     );
 }
 
-fn resolution_pick(ui: &mut Ui, id: &str, cur: OutputResolution) -> Option<usize> {
+fn resolution_pick(ui: &mut Ui, id: &str, cur: OutputResolution) -> Option<OutputResolution> {
     let names: Vec<String> = OutputResolution::ALL
         .iter()
         .map(|r| r.display_name().to_string())
         .collect();
     let at = OutputResolution::ALL.iter().position(|r| *r == cur);
-    kit::pick(ui, id, 170.0, cur.display_name(), &names, at)
+    kit::pick(ui, id, 170.0, cur.display_name(), &names, at).map(|k| OutputResolution::ALL[k])
 }
 
 /// "1920×1080 · sent 12,480 · dropped 0" for a running stream.
@@ -514,16 +510,18 @@ fn ndi_block(ui: &mut Ui, i: &crate::ui::panels::ndi_panel::NdiInfo) {
         Some(&st),
         |ui| {
             if kit::switch(ui, i.enabled, "NDI").clicked() {
-                kit::send(ui, "ndi_set_enabled", !i.enabled);
+                commands::send(ui.ctx(), OutputCommand::SetEnabled(Stream::Ndi, !i.enabled));
             }
         },
         |ui| {
             kit::row(ui, "Source name", |ui| {
-                kit::name_field(ui, "v2_ndi_name", &i.source_name, "ndi_source_name");
+                if let Some(name) = kit::name_field(ui, "v2_ndi_name", &i.source_name) {
+                    commands::send(ui.ctx(), OutputCommand::Name(Stream::Ndi, name));
+                }
             });
             kit::row(ui, "Size", |ui| {
-                if let Some(k) = resolution_pick(ui, "v2_ndi_res", i.resolution) {
-                    kit::send(ui, "ndi_resolution_change", k as u8);
+                if let Some(r) = resolution_pick(ui, "v2_ndi_res", i.resolution) {
+                    commands::send(ui.ctx(), OutputCommand::Resolution(Stream::Ndi, r));
                 }
             });
             kit::row(ui, "Alpha", |ui| {
@@ -535,7 +533,7 @@ fn ndi_block(ui: &mut Ui, i: &crate::ui::panels::ndi_panel::NdiInfo) {
                     )
                     .changed()
                 {
-                    kit::send(ui, "ndi_alpha_from_luma", a);
+                    commands::send(ui.ctx(), OutputCommand::NdiAlphaFromLuma(a));
                 }
             });
             if i.running {
@@ -576,7 +574,7 @@ fn v4l2_block(ui: &mut Ui, i: &crate::ui::panels::v4l2_panel::V4l2Info) {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 if ui.button("Look again").clicked() {
-                    kit::send(ui, "v4l2_refresh_devices", true);
+                    commands::send(ui.ctx(), OutputCommand::VirtualCameraRescan);
                 }
                 ui.hyperlink_to(
                     RichText::new("github.com/umlaeute/v4l2loopback").size(13.0),
@@ -602,7 +600,10 @@ fn v4l2_block(ui: &mut Ui, i: &crate::ui::panels::v4l2_panel::V4l2Info) {
         Some(&st),
         |ui| {
             if kit::switch(ui, i.enabled, "Virtual camera").clicked() {
-                kit::send(ui, "v4l2_set_enabled", !i.enabled);
+                commands::send(
+                    ui.ctx(),
+                    OutputCommand::SetEnabled(Stream::VirtualCamera, !i.enabled),
+                );
             }
         },
         |ui| {
@@ -628,16 +629,19 @@ fn v4l2_block(ui: &mut Ui, i: &crate::ui::panels::v4l2_panel::V4l2Info) {
                 );
                 if let Some(k) = kit::pick(ui, "v2_v4l2_dev", 280.0, &shown, &names, at) {
                     let path = (k > 0).then(|| i.devices[k - 1].0.clone());
-                    kit::send(ui, "v4l2_device_path", path);
+                    commands::send(ui.ctx(), OutputCommand::VirtualCameraDevice(path));
                 }
                 if ui.button("Rescan").clicked() {
-                    kit::send(ui, "v4l2_refresh_devices", true);
+                    commands::send(ui.ctx(), OutputCommand::VirtualCameraRescan);
                 }
             });
             kit::row(ui, "Size", |ui| {
                 ui.add_enabled_ui(!i.running, |ui| {
-                    if let Some(k) = resolution_pick(ui, "v2_v4l2_res", i.resolution) {
-                        kit::send(ui, "v4l2_resolution_change", k as u8);
+                    if let Some(r) = resolution_pick(ui, "v2_v4l2_res", i.resolution) {
+                        commands::send(
+                            ui.ctx(),
+                            OutputCommand::Resolution(Stream::VirtualCamera, r),
+                        );
                     }
                 });
                 if i.running {
@@ -660,7 +664,10 @@ fn v4l2_block(ui: &mut Ui, i: &crate::ui::panels::v4l2_panel::V4l2Info) {
                     &names,
                     at,
                 ) {
-                    kit::send(ui, "v4l2_pixel_format", k as u8);
+                    commands::send(
+                        ui.ctx(),
+                        OutputCommand::VirtualCameraFormat(V4l2PixelFormat::ALL[k]),
+                    );
                 }
             });
             if i.running {
@@ -706,8 +713,7 @@ fn syphon_block(ui: &mut Ui, i: &crate::ui::panels::syphon_panel::SyphonInfo) {
             running: i.running,
             name: &i.server_name,
             name_label: "Server name",
-            prefix: "syphon",
-            name_key: "syphon_server_name",
+            stream: Stream::Syphon,
             resolution: i.resolution,
             sent: (
                 i.output_width,
@@ -735,9 +741,7 @@ struct NamedStream<'a> {
     running: bool,
     name: &'a str,
     name_label: &'a str,
-    /// The requests' prefix: `spout` or `syphon`.
-    prefix: &'a str,
-    name_key: &'a str,
+    stream: Stream,
     resolution: OutputResolution,
     sent: (u32, u32, u64, u64),
     error: Option<&'a str>,
@@ -753,6 +757,11 @@ struct NamedStream<'a> {
     allow(dead_code)
 )]
 fn named_stream_block(ui: &mut Ui, title: &str, n: NamedStream<'_>) {
+    // The widget ids of the name field and the size picker.
+    let ids = match n.stream {
+        Stream::Spout => ("v2_spout_name", "v2_spout_res"),
+        _ => ("v2_syphon_name", "v2_syphon_res"),
+    };
     let st = stream_status(
         n.enabled,
         n.running,
@@ -765,17 +774,18 @@ fn named_stream_block(ui: &mut Ui, title: &str, n: NamedStream<'_>) {
         Some(&st),
         |ui| {
             if kit::switch(ui, n.enabled, title).clicked() {
-                kit::send(ui, &format!("{}_set_enabled", n.prefix), !n.enabled);
+                commands::send(ui.ctx(), OutputCommand::SetEnabled(n.stream, !n.enabled));
             }
         },
         |ui| {
             kit::row(ui, n.name_label, |ui| {
-                kit::name_field(ui, &format!("v2_{}_name", n.prefix), n.name, n.name_key);
+                if let Some(name) = kit::name_field(ui, ids.0, n.name) {
+                    commands::send(ui.ctx(), OutputCommand::Name(n.stream, name));
+                }
             });
             kit::row(ui, "Size", |ui| {
-                if let Some(k) = resolution_pick(ui, &format!("v2_{}_res", n.prefix), n.resolution)
-                {
-                    kit::send(ui, &format!("{}_resolution_change", n.prefix), k as u8);
+                if let Some(r) = resolution_pick(ui, ids.1, n.resolution) {
+                    commands::send(ui.ctx(), OutputCommand::Resolution(n.stream, r));
                 }
             });
             if n.running {
