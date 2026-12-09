@@ -11,6 +11,7 @@
 //! the order of work within a frame.
 
 mod layer;
+mod morph;
 mod output;
 mod particle;
 mod preset;
@@ -18,6 +19,7 @@ mod recording;
 mod scene;
 
 pub use layer::LayerCommand;
+pub use morph::MorphCommand;
 pub use output::{OutputCommand, Stream};
 pub use particle::{ParticleCommand, ParticleSetting, VideoTransport};
 pub use preset::PresetCommand;
@@ -30,6 +32,7 @@ use crate::app::App;
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiCommand {
     Layer(LayerCommand),
+    Morph(MorphCommand),
     Output(OutputCommand),
     Particle(ParticleCommand),
     Preset(PresetCommand),
@@ -81,6 +84,7 @@ impl App {
     pub fn apply(&mut self, command: UiCommand) {
         match command {
             UiCommand::Layer(c) => layer::apply(self, c),
+            UiCommand::Morph(c) => morph::apply(self, c),
             UiCommand::Output(c) => output::apply(self, c),
             UiCommand::Particle(c) => particle::apply(self, c),
             UiCommand::Preset(c) => preset::apply(self, c),

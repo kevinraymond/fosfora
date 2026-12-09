@@ -1,7 +1,8 @@
 use egui::{RichText, Ui};
 
-use crate::commands::{self, ParticleCommand, ParticleSetting, VideoTransport};
+use crate::commands::{self, MorphCommand, ParticleCommand, ParticleSetting, VideoTransport};
 use crate::gpu::particle::ParticleSourceKind;
+use crate::gpu::particle::morph::AutoCycle;
 use crate::gpu::particle::types::ModelSampleDef;
 use crate::ui::theme::colors::theme_colors;
 use crate::ui::theme::tokens::*;
@@ -715,9 +716,7 @@ pub fn draw_particle_panel(ui: &mut Ui, info: &ParticleInfo) {
                         ui.ctx().data_mut(|d| d.remove_temp::<u32>(sel_id));
                     } else {
                         // Morph to this target
-                        ui.ctx().data_mut(|d| {
-                            d.insert_temp(egui::Id::new("morph_trigger_target"), i);
-                        });
+                        commands::send(ui.ctx(), MorphCommand::Trigger(i));
                     }
                 }
                 if resp.secondary_clicked() {
@@ -759,10 +758,8 @@ pub fn draw_particle_panel(ui: &mut Ui, info: &ParticleInfo) {
                         )
                         .clicked()
                     {
-                        ui.ctx().data_mut(|d| {
-                            d.insert_temp(egui::Id::new("morph_clear_slot"), slot);
-                            d.remove_temp::<u32>(sel_id);
-                        });
+                        ui.ctx().data_mut(|d| d.remove_temp::<u32>(sel_id));
+                        commands::send(ui.ctx(), MorphCommand::ClearSlot(slot));
                     }
                 }
             });
@@ -830,19 +827,13 @@ pub fn draw_particle_panel(ui: &mut Ui, info: &ParticleInfo) {
 
                 // Emit changes
                 if r.dragged() || r.changed() {
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(egui::Id::new("morph_manual_blend"), progress);
-                    });
+                    commands::send(ui.ctx(), MorphCommand::Blend(progress));
                 }
                 if src != info.morph_source_index {
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(egui::Id::new("morph_set_source"), src);
-                    });
+                    commands::send(ui.ctx(), MorphCommand::SetSource(src));
                 }
                 if dst != info.morph_dest_index {
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(egui::Id::new("morph_trigger_target"), dst);
-                    });
+                    commands::send(ui.ctx(), MorphCommand::Trigger(dst));
                 }
             });
         }
@@ -860,9 +851,10 @@ pub fn draw_particle_panel(ui: &mut Ui, info: &ParticleInfo) {
                 )
                 .clicked()
             {
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(egui::Id::new("morph_load_image"), true);
-                });
+                {
+                    let slot = take_selected_slot(ui.ctx());
+                    commands::send(ui.ctx(), MorphCommand::LoadImage { slot });
+                };
             }
             // Geometry dropdown
             let geo_shapes = ["circle", "ring", "grid", "spiral", "heart", "star"];
@@ -878,9 +870,16 @@ pub fn draw_particle_panel(ui: &mut Ui, info: &ParticleInfo) {
                     }
                 });
             if !selected_geo.is_empty() {
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(egui::Id::new("morph_add_geometry"), selected_geo);
-                });
+                {
+                    let slot = take_selected_slot(ui.ctx());
+                    commands::send(
+                        ui.ctx(),
+                        MorphCommand::AddGeometry {
+                            slot,
+                            shape: selected_geo,
+                        },
+                    );
+                };
             }
             if ui
                 .add(
@@ -889,9 +888,10 @@ pub fn draw_particle_panel(ui: &mut Ui, info: &ParticleInfo) {
                 )
                 .clicked()
             {
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(egui::Id::new("morph_snapshot"), true);
-                });
+                {
+                    let slot = take_selected_slot(ui.ctx());
+                    commands::send(ui.ctx(), MorphCommand::Snapshot { slot });
+                };
             }
             #[cfg(feature = "video")]
             if ui
@@ -901,9 +901,10 @@ pub fn draw_particle_panel(ui: &mut Ui, info: &ParticleInfo) {
                 )
                 .clicked()
             {
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(egui::Id::new("morph_load_video"), true);
-                });
+                {
+                    let slot = take_selected_slot(ui.ctx());
+                    commands::send(ui.ctx(), MorphCommand::LoadVideo { slot });
+                };
             }
             // A model can only ever be a morph TARGET (#1993) — the base aux is four
             // interleaved slots, so writing a flat source over it does not replace the
@@ -916,9 +917,10 @@ pub fn draw_particle_panel(ui: &mut Ui, info: &ParticleInfo) {
                 .on_hover_text("Load a 3D model into the selected slot (or the next empty one)")
                 .clicked()
             {
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(egui::Id::new("morph_load_model"), true);
-                });
+                {
+                    let slot = take_selected_slot(ui.ctx());
+                    commands::send(ui.ctx(), MorphCommand::LoadModel { slot });
+                };
             }
         });
 
@@ -951,9 +953,10 @@ pub fn draw_particle_panel(ui: &mut Ui, info: &ParticleInfo) {
             if (add_clicked || enter_pressed) && !text_buf.is_empty() {
                 let text = text_buf.clone();
                 ui.ctx().data_mut(|d| {
-                    d.insert_temp(egui::Id::new("morph_add_text"), text);
                     *d.get_persisted_mut_or_default::<String>(text_id) = String::new();
                 });
+                let slot = take_selected_slot(ui.ctx());
+                commands::send(ui.ctx(), MorphCommand::AddText { slot, text });
             }
         });
 
@@ -974,9 +977,7 @@ pub fn draw_particle_panel(ui: &mut Ui, info: &ParticleInfo) {
                     for (i, label) in style_labels.iter().enumerate() {
                         if ui.selectable_label(style == i as u32, *label).clicked() {
                             style = i as u32;
-                            ui.ctx().data_mut(|d| {
-                                d.insert_temp(egui::Id::new("morph_style"), style);
-                            });
+                            commands::send(ui.ctx(), MorphCommand::Style(style));
                         }
                     }
                 });
@@ -995,9 +996,14 @@ pub fn draw_particle_panel(ui: &mut Ui, info: &ParticleInfo) {
                             .clicked()
                         {
                             cycle_mode = i as u32;
-                            ui.ctx().data_mut(|d| {
-                                d.insert_temp(egui::Id::new("morph_auto_cycle"), cycle_mode);
-                            });
+                            commands::send(
+                                ui.ctx(),
+                                MorphCommand::AutoCycle(match i {
+                                    0 => AutoCycle::Off,
+                                    1 => AutoCycle::OnBeat,
+                                    _ => AutoCycle::Timed(4.0),
+                                }),
+                            );
                         }
                     }
                 });
@@ -1023,9 +1029,7 @@ pub fn draw_particle_panel(ui: &mut Ui, info: &ParticleInfo) {
                 .expect("egui always has Body text style")
                 .size = prev;
             if r.changed() {
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(egui::Id::new("morph_hold_duration"), hold);
-                });
+                commands::send(ui.ctx(), MorphCommand::HoldDuration(hold));
             }
             r.on_hover_text("Hold duration");
         });
@@ -1158,4 +1162,10 @@ fn format_count(n: u32) -> String {
     } else {
         format!("{}", n)
     }
+}
+
+/// The morph slot picked for replacing, which a new target then goes into.
+/// The pick ends with the target that used it.
+fn take_selected_slot(ctx: &egui::Context) -> Option<u32> {
+    ctx.data_mut(|d| d.remove_temp(egui::Id::new("morph_selected_slot")))
 }

@@ -2615,204 +2615,128 @@ impl ApplicationHandler for FosforaApp {
                     }
                 }
 
-                // Particle requests from the interface.
+                // Particle and morph requests from the interface.
                 for command in commands::take_where(&app.egui_overlay.context(), |c| {
-                    matches!(c, UiCommand::Particle(_))
+                    matches!(c, UiCommand::Particle(_) | UiCommand::Morph(_))
                 }) {
                     app.apply(command);
                 }
 
-                {
-                    let ctx = app.egui_overlay.context();
+                // Poll the demo download: on completion, load the cached
+                // scene onto the active splat layer.
+                if let Some(dl) = app.splat_demo_download.clone() {
+                    if dl.is_complete() {
+                        app.splat_demo_download = None;
+                        let job = app
+                            .layer_stack
+                            .active()
+                            .and_then(|l| l.as_effect())
+                            .and_then(|e| e.pass_executor.particle_system.as_ref())
+                            .and_then(|ps| {
+                                ps.def.splat.as_ref().map(|s| {
+                                    (
+                                        ps.max_particles,
+                                        crate::gpu::particle::splat_source::SceneOptions::from(s),
+                                    )
+                                })
+                            });
+                        if let (Ok(path), Some((target, opts))) = (
+                            crate::gpu::particle::splat_source::resolve_source("demo:default"),
+                            job,
+                        ) {
+                            app.splat_loader
+                                .load(path, target, opts, app.layer_stack.active_layer);
+                        }
+                    } else if dl.is_error() {
+                        app.splat_demo_download = None;
+                        let msg = dl
+                            .error_message
+                            .lock()
+                            .ok()
+                            .and_then(|m| m.clone())
+                            .unwrap_or_else(|| "demo download failed".to_string());
+                        log::error!("Splat demo download failed: {msg}");
+                        app.splat_loader.last_error = Some(msg);
+                    }
+                }
 
-                    // Poll the demo download: on completion, load the cached
-                    // scene onto the active splat layer.
-                    if let Some(dl) = app.splat_demo_download.clone() {
-                        if dl.is_complete() {
-                            app.splat_demo_download = None;
-                            let job = app
+                // Drain background splat scene loader results (#1800).
+                // Targets the layer the load was requested for (not the
+                // active layer); a stale result — layer swapped to a
+                // non-splat effect meanwhile — is dropped harmlessly.
+                if let Some(result) = app.splat_loader.try_recv() {
+                    match result {
+                        crate::gpu::particle::SplatLoadResult::Loaded { layer_idx, cloud } => {
+                            let ps = app
                                 .layer_stack
-                                .active()
-                                .and_then(|l| l.as_effect())
-                                .and_then(|e| e.pass_executor.particle_system.as_ref())
-                                .and_then(|ps| {
-                                    ps.def.splat.as_ref().map(|s| {
-                                        (
-                                            ps.max_particles,
-                                            crate::gpu::particle::splat_source::SceneOptions::from(
-                                                s,
-                                            ),
-                                        )
-                                    })
-                                });
-                            if let (Ok(path), Some((target, opts))) = (
-                                crate::gpu::particle::splat_source::resolve_source("demo:default"),
-                                job,
-                            ) {
-                                app.splat_loader.load(
-                                    path,
-                                    target,
-                                    opts,
-                                    app.layer_stack.active_layer,
+                                .layers
+                                .get_mut(layer_idx)
+                                .and_then(|l| l.as_effect_mut())
+                                .and_then(|e| e.pass_executor.particle_system.as_mut())
+                                .filter(|ps| ps.def.splat.is_some());
+                            if let Some(ps) = ps {
+                                ps.upload_splat_cloud(&app.gpu.device, &app.gpu.queue, &cloud);
+                                // The scene path round-trips through the
+                                // preset — light the unsaved-changes bar.
+                                app.preset_store.mark_dirty();
+                            } else {
+                                log::info!(
+                                    "Splat scene for layer {layer_idx} arrived after the layer changed — dropped"
                                 );
                             }
-                        } else if dl.is_error() {
-                            app.splat_demo_download = None;
-                            let msg = dl
-                                .error_message
-                                .lock()
-                                .ok()
-                                .and_then(|m| m.clone())
-                                .unwrap_or_else(|| "demo download failed".to_string());
-                            log::error!("Splat demo download failed: {msg}");
-                            app.splat_loader.last_error = Some(msg);
+                        }
+                        crate::gpu::particle::SplatLoadResult::Error { layer_idx, message } => {
+                            log::error!("Splat scene load failed (layer {layer_idx}): {message}");
                         }
                     }
+                }
 
-                    // Morph controls
-                    {
-                        let morph_trigger: Option<u32> =
-                            ctx.data_mut(|d| d.remove_temp(egui::Id::new("morph_trigger_target")));
-                        let morph_cycle: Option<u32> =
-                            ctx.data_mut(|d| d.remove_temp(egui::Id::new("morph_auto_cycle")));
-                        let morph_hold: Option<f32> =
-                            ctx.data_mut(|d| d.remove_temp(egui::Id::new("morph_hold_duration")));
-                        let morph_style: Option<u32> =
-                            ctx.data_mut(|d| d.remove_temp(egui::Id::new("morph_style")));
-                        let morph_load_img: Option<bool> =
-                            ctx.data_mut(|d| d.remove_temp(egui::Id::new("morph_load_image")));
-                        let morph_add_geo: Option<String> =
-                            ctx.data_mut(|d| d.remove_temp(egui::Id::new("morph_add_geometry")));
-                        let morph_add_text: Option<String> =
-                            ctx.data_mut(|d| d.remove_temp(egui::Id::new("morph_add_text")));
-                        let morph_load_video: Option<bool> =
-                            ctx.data_mut(|d| d.remove_temp(egui::Id::new("morph_load_video")));
-                        let morph_load_model: Option<bool> =
-                            ctx.data_mut(|d| d.remove_temp(egui::Id::new("morph_load_model")));
-                        let morph_snapshot: Option<bool> =
-                            ctx.data_mut(|d| d.remove_temp(egui::Id::new("morph_snapshot")));
-                        let morph_clear_slot: Option<u32> =
-                            ctx.data_mut(|d| d.remove_temp(egui::Id::new("morph_clear_slot")));
-                        let morph_manual_blend: Option<f32> =
-                            ctx.data_mut(|d| d.remove_temp(egui::Id::new("morph_manual_blend")));
-                        let morph_set_source: Option<u32> =
-                            ctx.data_mut(|d| d.remove_temp(egui::Id::new("morph_set_source")));
-                        // Read the selected slot for targeting (don't remove — UI manages it)
-                        let morph_selected_slot: Option<u32> =
-                            ctx.data(|d| d.get_temp(egui::Id::new("morph_selected_slot")));
-
-                        if morph_trigger.is_some()
-                            || morph_cycle.is_some()
-                            || morph_hold.is_some()
-                            || morph_style.is_some()
-                            || morph_load_img.is_some()
-                            || morph_add_geo.is_some()
-                            || morph_add_text.is_some()
-                            || morph_load_video.is_some()
-                            || morph_load_model.is_some()
-                            || morph_snapshot.is_some()
-                            || morph_clear_slot.is_some()
-                            || morph_manual_blend.is_some()
-                            || morph_set_source.is_some()
-                        {
-                            if let Some(layer) = app.layer_stack.active_mut() {
-                                if let Some(effect) = layer.as_effect_mut() {
-                                    if let Some(ps) = effect.pass_executor.particle_system.as_mut()
-                                    {
-                                        let needs_upload = if let Some(ref mut morph) =
-                                            ps.morph_state
-                                        {
-                                            if let Some(target) = morph_trigger {
-                                                morph.trigger_morph(target);
-                                            }
-                                            if let Some(mode) = morph_cycle {
-                                                morph.auto_cycle = match mode {
-                                                    0 => crate::gpu::particle::morph::AutoCycle::Off,
-                                                    1 => crate::gpu::particle::morph::AutoCycle::OnBeat,
-                                                    _ => crate::gpu::particle::morph::AutoCycle::Timed(4.0),
-                                                };
-                                            }
-                                            if let Some(hold) = morph_hold {
-                                                morph.hold_duration = hold;
-                                            }
-                                            if let Some(style) = morph_style {
-                                                morph.transition_style = style;
-                                            }
-                                            if let Some(src) = morph_set_source {
-                                                morph.source_index =
-                                                    src.min(morph.target_count.saturating_sub(1));
-                                            }
-                                            if let Some(progress) = morph_manual_blend {
-                                                // Manual scrub: set progress directly, mark transitioning so shader interpolates
-                                                morph.progress = progress;
-                                                morph.transitioning = progress < 1.0;
-                                                // Reset hold timer so auto-cycle doesn't immediately fire
-                                                morph.hold_timer = 0.0;
-                                            }
-                                            // Helper: pick target slot — selected slot, or next empty (based on def count), or last
-                                            let def_count = ps
-                                                .def
-                                                .morph_targets
-                                                .as_ref()
-                                                .map_or(0, |t| t.len() as u32);
-                                            let pick_slot = || -> u32 {
-                                                if let Some(s) = morph_selected_slot {
-                                                    s.min(3)
-                                                } else {
-                                                    def_count.min(3)
-                                                }
-                                            };
-                                            let mut needs_upload = false;
-
-                                            // Clear slot — shift data + labels to fill the gap
-                                            if let Some(clear) = morph_clear_slot {
-                                                let slot = clear.min(3);
-                                                morph.remove_target(slot);
-                                                if let Some(ref mut targets) = ps.def.morph_targets
-                                                {
-                                                    if (slot as usize) < targets.len() {
-                                                        targets.remove(slot as usize);
-                                                    }
-                                                }
-                                                needs_upload = true;
-                                            }
-
-                                            if let Some(shape) = morph_add_geo {
-                                                let slot = pick_slot();
-                                                let data =
-                                                    crate::gpu::particle::morph::generate_geometry(
-                                                        &shape,
-                                                        ps.max_particles,
-                                                        ps.def.initial_size,
-                                                    );
-                                                morph.load_target(slot, data);
-                                                let def =
-                                                    crate::gpu::particle::types::MorphTargetDef {
-                                                        source: format!("geometry:{}", shape),
-                                                        color: None,
-                                                    };
-                                                if let Some(ref mut targets) = ps.def.morph_targets
-                                                {
-                                                    while targets.len() <= slot as usize {
-                                                        targets.push(crate::gpu::particle::types::MorphTargetDef {
-                                                            source: String::new(), color: None,
+                // Drain background particle source loader results
+                if let Some((request, result)) = app.particle_source_loader.try_recv() {
+                    // Route by the request, not by whatever is active now — the
+                    // dialog ran on another thread and the user may have moved on
+                    // (#2012). A layer that is gone, or no longer an effect with a
+                    // particle system, drops the result rather than misplacing it.
+                    let morph_pending = request.as_morph_target;
+                    let morph_pending_slot = request.morph_slot;
+                    if let Some(layer) = app.layer_stack.layers.get_mut(request.layer_idx) {
+                        if let Some(effect) = layer.as_effect_mut() {
+                            if let Some(ps) = effect.pass_executor.particle_system.as_mut() {
+                                match result {
+                                    crate::gpu::particle::ParticleSourceResult::Image {
+                                        path,
+                                        data,
+                                        width,
+                                        height,
+                                    } => {
+                                        let aux =
+                                            crate::gpu::particle::image_source::sample_rgba_buffer(
+                                                &data,
+                                                width,
+                                                height,
+                                                &ps.sample_def,
+                                                ps.max_particles,
+                                            );
+                                        // Load into morph slot if pending, otherwise normal source
+                                        if morph_pending {
+                                            if !aux.is_empty() {
+                                                if let Some(ref mut morph) = ps.morph_state {
+                                                    let slot =
+                                                        morph_pending_slot.unwrap_or_else(|| {
+                                                            (ps.def
+                                                                .morph_targets
+                                                                .as_ref()
+                                                                .map_or(0, |t| t.len())
+                                                                as u32)
+                                                                .min(3)
                                                         });
-                                                    }
-                                                    targets[slot as usize] = def;
-                                                }
-                                                needs_upload = true;
-                                            }
-                                            if let Some(ref text) = morph_add_text {
-                                                let slot = pick_slot();
-                                                let data = crate::gpu::particle::text_source::render_text_to_particles(
-                                                    text,
-                                                    ps.max_particles,
-                                                    ps.def.initial_size,
-                                                );
-                                                if !data.is_empty() {
-                                                    morph.load_target(slot, data);
+                                                    morph.load_target(slot, aux);
+                                                    let filename = std::path::Path::new(&path)
+                                                        .file_name()
+                                                        .map(|f| f.to_string_lossy().to_string())
+                                                        .unwrap_or_default();
                                                     let def = crate::gpu::particle::types::MorphTargetDef {
-                                                        source: format!("text:{}", text),
+                                                        source: format!("image:{}", filename),
                                                         color: None,
                                                     };
                                                     if let Some(ref mut targets) =
@@ -2826,421 +2750,191 @@ impl ApplicationHandler for FosforaApp {
                                                         targets[slot as usize] = def;
                                                     }
                                                     log::info!(
-                                                        "Loaded morph text target into slot {}: \"{}\"",
+                                                        "Loaded morph target image into slot {}: {} ({}x{})",
                                                         slot,
-                                                        text
+                                                        path,
+                                                        width,
+                                                        height
                                                     );
-                                                    needs_upload = true;
-                                                }
-                                            }
-                                            needs_upload
-                                        } else {
-                                            false
-                                        };
-                                        if needs_upload {
-                                            ps.upload_morph_targets(
-                                                &app.gpu.device,
-                                                &app.gpu.queue,
-                                            );
-                                            ctx.data_mut(|d| {
-                                                d.remove_temp::<u32>(egui::Id::new(
-                                                    "morph_selected_slot",
-                                                ))
-                                            });
-                                        }
-                                        // Snapshot needs &self on ps, so do it outside the morph borrow
-                                        if morph_snapshot.is_some() {
-                                            let slot = if let Some(s) = morph_selected_slot {
-                                                s.min(3)
-                                            } else {
-                                                // Use def count to stay in sync with morph_targets vec
-                                                (ps.def
-                                                    .morph_targets
-                                                    .as_ref()
-                                                    .map_or(0, |t| t.len())
-                                                    as u32)
-                                                    .min(3)
-                                            };
-                                            let data = ps.snapshot_particles(
-                                                &app.gpu.device,
-                                                &app.gpu.queue,
-                                            );
-                                            if !data.is_empty() {
-                                                if let Some(ref mut morph) = ps.morph_state {
-                                                    morph.load_target(slot, data);
-                                                }
-                                                let def =
-                                                    crate::gpu::particle::types::MorphTargetDef {
-                                                        source: "snapshot".to_string(),
-                                                        color: None,
-                                                    };
-                                                if let Some(ref mut targets) = ps.def.morph_targets
-                                                {
-                                                    while targets.len() <= slot as usize {
-                                                        targets.push(crate::gpu::particle::types::MorphTargetDef {
-                                                            source: String::new(), color: None,
-                                                        });
-                                                    }
-                                                    targets[slot as usize] = def;
                                                 }
                                                 ps.upload_morph_targets(
                                                     &app.gpu.device,
                                                     &app.gpu.queue,
                                                 );
-                                                log::info!(
-                                                    "Loaded morph snapshot into slot {}",
-                                                    slot
-                                                );
                                             }
-                                            ctx.data_mut(|d| {
-                                                d.remove_temp::<u32>(egui::Id::new(
-                                                    "morph_selected_slot",
-                                                ))
-                                            });
-                                        }
-                                        // "Which layer, which slot, is this a morph
-                                        // target" all ride with the request now, so a
-                                        // layer or slot change while the dialog is open
-                                        // cannot redirect the result (#2012).
-                                        let morph_request = crate::gpu::particle::SourceRequest {
-                                            layer_idx: app.layer_stack.active_layer,
-                                            as_morph_target: true,
-                                            morph_slot: morph_selected_slot,
-                                            ..Default::default()
-                                        };
-                                        let clear_slot = || {
-                                            ctx.data_mut(|d| {
-                                                d.remove_temp::<u32>(egui::Id::new(
-                                                    "morph_selected_slot",
-                                                ))
-                                            });
-                                        };
-                                        if morph_load_img.is_some() {
-                                            clear_slot();
-                                            if let Err(e) = app
-                                                .particle_source_loader
-                                                .open_image_dialog(morph_request)
-                                            {
-                                                log::error!(
-                                                    "Failed to spawn particle source dialog thread: {e}"
-                                                );
+                                        } else if !aux.is_empty() {
+                                            // Start transition from current aux
+                                            if !ps.current_aux.is_empty() {
+                                                ps.source_transition =
+                                                    Some(crate::gpu::particle::SourceTransition {
+                                                        from_aux: ps.current_aux.clone(),
+                                                        to_aux: aux.clone(),
+                                                        progress: 0.0,
+                                                        duration_secs: 0.5,
+                                                    });
+                                            } else {
+                                                ps.update_aux_in_place(&app.gpu.queue, &aux);
                                             }
-                                        }
-                                        #[cfg(feature = "video")]
-                                        if morph_load_video.is_some() {
-                                            clear_slot();
-                                            if let Err(e) = app
-                                                .particle_source_loader
-                                                .open_video_dialog(morph_request)
-                                            {
-                                                log::error!(
-                                                    "Failed to spawn particle source dialog thread: {e}"
-                                                );
-                                            }
-                                        }
-                                        if morph_load_model.is_some() {
-                                            clear_slot();
-                                            if let Err(e) = app
-                                                .particle_source_loader
-                                                .open_model_dialog(morph_request)
-                                            {
-                                                log::error!(
-                                                    "Failed to spawn particle source dialog thread: {e}"
-                                                );
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Drain background splat scene loader results (#1800).
-                    // Targets the layer the load was requested for (not the
-                    // active layer); a stale result — layer swapped to a
-                    // non-splat effect meanwhile — is dropped harmlessly.
-                    if let Some(result) = app.splat_loader.try_recv() {
-                        match result {
-                            crate::gpu::particle::SplatLoadResult::Loaded { layer_idx, cloud } => {
-                                let ps = app
-                                    .layer_stack
-                                    .layers
-                                    .get_mut(layer_idx)
-                                    .and_then(|l| l.as_effect_mut())
-                                    .and_then(|e| e.pass_executor.particle_system.as_mut())
-                                    .filter(|ps| ps.def.splat.is_some());
-                                if let Some(ps) = ps {
-                                    ps.upload_splat_cloud(&app.gpu.device, &app.gpu.queue, &cloud);
-                                    // The scene path round-trips through the
-                                    // preset — light the unsaved-changes bar.
-                                    app.preset_store.mark_dirty();
-                                } else {
-                                    log::info!(
-                                        "Splat scene for layer {layer_idx} arrived after the layer changed — dropped"
-                                    );
-                                }
-                            }
-                            crate::gpu::particle::SplatLoadResult::Error { layer_idx, message } => {
-                                log::error!(
-                                    "Splat scene load failed (layer {layer_idx}): {message}"
-                                );
-                            }
-                        }
-                    }
-
-                    // Drain background particle source loader results
-                    if let Some((request, result)) = app.particle_source_loader.try_recv() {
-                        // Route by the request, not by whatever is active now — the
-                        // dialog ran on another thread and the user may have moved on
-                        // (#2012). A layer that is gone, or no longer an effect with a
-                        // particle system, drops the result rather than misplacing it.
-                        let morph_pending = request.as_morph_target;
-                        let morph_pending_slot = request.morph_slot;
-                        if let Some(layer) = app.layer_stack.layers.get_mut(request.layer_idx) {
-                            if let Some(effect) = layer.as_effect_mut() {
-                                if let Some(ps) = effect.pass_executor.particle_system.as_mut() {
-                                    match result {
-                                        crate::gpu::particle::ParticleSourceResult::Image {
-                                            path,
-                                            data,
-                                            width,
-                                            height,
-                                        } => {
-                                            let aux = crate::gpu::particle::image_source::sample_rgba_buffer(
-                                                &data, width, height,
-                                                &ps.sample_def,
-                                                ps.max_particles,
+                                            ps.store_current_aux(aux);
+                                            ps.has_aux_data = true;
+                                            // Retires whatever was there — model
+                                            // included, which used to need its own
+                                            // hand-written clear here (#2011).
+                                            ps.set_source(
+                                                crate::gpu::particle::ParticleSource::Image {
+                                                    path: path.clone(),
+                                                },
                                             );
-                                            // Load into morph slot if pending, otherwise normal source
-                                            if morph_pending {
-                                                if !aux.is_empty() {
-                                                    if let Some(ref mut morph) = ps.morph_state {
-                                                        let slot = morph_pending_slot
-                                                            .unwrap_or_else(|| {
-                                                                (ps.def
-                                                                    .morph_targets
-                                                                    .as_ref()
-                                                                    .map_or(0, |t| t.len())
-                                                                    as u32)
-                                                                    .min(3)
-                                                            });
-                                                        morph.load_target(slot, aux);
-                                                        let filename = std::path::Path::new(&path)
-                                                            .file_name()
-                                                            .map(|f| {
-                                                                f.to_string_lossy().to_string()
-                                                            })
-                                                            .unwrap_or_default();
+                                        }
+                                        log::info!(
+                                            "Loaded particle image source: {} ({}x{})",
+                                            path,
+                                            width,
+                                            height
+                                        );
+                                    }
+                                    crate::gpu::particle::ParticleSourceResult::Animated {
+                                        path,
+                                        frames,
+                                        delays_ms,
+                                    } => {
+                                        if morph_pending {
+                                            // Load evenly-spaced frames into morph slots
+                                            if let Some(ref mut morph) = ps.morph_state {
+                                                // When full, replace all 4 slots with video frames
+                                                let def_count = ps
+                                                    .def
+                                                    .morph_targets
+                                                    .as_ref()
+                                                    .map_or(0, |t| t.len())
+                                                    as u32;
+                                                let num_slots = if def_count >= 4 {
+                                                    4u32
+                                                } else {
+                                                    (4 - def_count).min(4)
+                                                };
+                                                let start_slot =
+                                                    if def_count >= 4 { 0u32 } else { def_count };
+                                                let targets = crate::gpu::particle::morph::load_video_morph_targets(
+                                                    &frames,
+                                                    num_slots,
+                                                    ps.max_particles,
+                                                    &path,
+                                                );
+                                                for (i, (label, data)) in
+                                                    targets.into_iter().enumerate()
+                                                {
+                                                    let slot = start_slot + i as u32;
+                                                    if slot < 4 && !data.is_empty() {
+                                                        morph.load_target(slot, data);
                                                         let def = crate::gpu::particle::types::MorphTargetDef {
-                                                            source: format!("image:{}", filename),
+                                                            source: label.clone(),
                                                             color: None,
                                                         };
-                                                        if let Some(ref mut targets) =
+                                                        if let Some(ref mut defs) =
                                                             ps.def.morph_targets
                                                         {
-                                                            while targets.len() <= slot as usize {
-                                                                targets.push(crate::gpu::particle::types::MorphTargetDef {
+                                                            while defs.len() <= slot as usize {
+                                                                defs.push(crate::gpu::particle::types::MorphTargetDef {
                                                                     source: String::new(), color: None,
                                                                 });
                                                             }
-                                                            targets[slot as usize] = def;
+                                                            defs[slot as usize] = def;
                                                         }
                                                         log::info!(
-                                                            "Loaded morph target image into slot {}: {} ({}x{})",
+                                                            "Loaded morph video frame into slot {}: {}",
                                                             slot,
-                                                            path,
-                                                            width,
-                                                            height
+                                                            label
                                                         );
                                                     }
-                                                    ps.upload_morph_targets(
+                                                }
+                                                ps.upload_morph_targets(
+                                                    &app.gpu.device,
+                                                    &app.gpu.queue,
+                                                );
+                                            }
+                                        } else {
+                                            #[cfg(feature = "video")]
+                                            {
+                                                let path_clone = path.clone();
+                                                if request.as_obstacle {
+                                                    ps.set_obstacle_video(
                                                         &app.gpu.device,
                                                         &app.gpu.queue,
+                                                        frames,
+                                                        delays_ms,
+                                                        path_clone,
                                                     );
-                                                }
-                                            } else if !aux.is_empty() {
-                                                // Start transition from current aux
-                                                if !ps.current_aux.is_empty() {
-                                                    ps.source_transition = Some(
-                                                        crate::gpu::particle::SourceTransition {
-                                                            from_aux: ps.current_aux.clone(),
-                                                            to_aux: aux.clone(),
-                                                            progress: 0.0,
-                                                            duration_secs: 0.5,
-                                                        },
-                                                    );
+                                                    log::info!("Loaded obstacle video: {}", path);
                                                 } else {
-                                                    ps.update_aux_in_place(&app.gpu.queue, &aux);
+                                                    ps.set_video_source(
+                                                        &app.gpu.queue,
+                                                        frames,
+                                                        delays_ms,
+                                                        path_clone,
+                                                    );
+                                                    // A preset restore carries the
+                                                    // transport it saved (#3159).
+                                                    if let Some(playback) = ps.source.playback_mut()
+                                                    {
+                                                        if let Some(spd) = request.video_speed {
+                                                            playback.speed = spd;
+                                                        }
+                                                        if let Some(lp) = request.video_looping {
+                                                            playback.looping = lp;
+                                                        }
+                                                    }
+                                                    log::info!(
+                                                        "Loaded animated particle source: {}",
+                                                        path,
+                                                    );
                                                 }
-                                                ps.store_current_aux(aux);
-                                                ps.has_aux_data = true;
-                                                // Retires whatever was there — model
-                                                // included, which used to need its own
-                                                // hand-written clear here (#2011).
+                                            }
+                                            #[cfg(not(feature = "video"))]
+                                            {
+                                                // Without the video feature this really
+                                                // IS a still — the first frame and
+                                                // nothing more. It used to set only
+                                                // has_aux_data, leaving every source
+                                                // field pointing at whatever was loaded
+                                                // before it (#2011).
+                                                if let Some(frame) = frames.first() {
+                                                    let aux = crate::gpu::particle::image_source::sample_rgba_buffer(
+                                                        &frame.data, frame.width, frame.height,
+                                                        &ps.sample_def,
+                                                        ps.max_particles,
+                                                    );
+                                                    if !aux.is_empty() {
+                                                        ps.update_aux_in_place(
+                                                            &app.gpu.queue,
+                                                            &aux,
+                                                        );
+                                                        ps.store_current_aux(aux);
+                                                        ps.has_aux_data = true;
+                                                    }
+                                                }
                                                 ps.set_source(
                                                     crate::gpu::particle::ParticleSource::Image {
                                                         path: path.clone(),
                                                     },
                                                 );
-                                            }
-                                            log::info!(
-                                                "Loaded particle image source: {} ({}x{})",
-                                                path,
-                                                width,
-                                                height
-                                            );
-                                        }
-                                        crate::gpu::particle::ParticleSourceResult::Animated {
-                                            path,
-                                            frames,
-                                            delays_ms,
-                                        } => {
-                                            if morph_pending {
-                                                // Load evenly-spaced frames into morph slots
-                                                if let Some(ref mut morph) = ps.morph_state {
-                                                    // When full, replace all 4 slots with video frames
-                                                    let def_count = ps
-                                                        .def
-                                                        .morph_targets
-                                                        .as_ref()
-                                                        .map_or(0, |t| t.len())
-                                                        as u32;
-                                                    let num_slots = if def_count >= 4 {
-                                                        4u32
-                                                    } else {
-                                                        (4 - def_count).min(4)
-                                                    };
-                                                    let start_slot = if def_count >= 4 {
-                                                        0u32
-                                                    } else {
-                                                        def_count
-                                                    };
-                                                    let targets = crate::gpu::particle::morph::load_video_morph_targets(
-                                                        &frames,
-                                                        num_slots,
-                                                        ps.max_particles,
-                                                        &path,
-                                                    );
-                                                    for (i, (label, data)) in
-                                                        targets.into_iter().enumerate()
-                                                    {
-                                                        let slot = start_slot + i as u32;
-                                                        if slot < 4 && !data.is_empty() {
-                                                            morph.load_target(slot, data);
-                                                            let def = crate::gpu::particle::types::MorphTargetDef {
-                                                                source: label.clone(),
-                                                                color: None,
-                                                            };
-                                                            if let Some(ref mut defs) =
-                                                                ps.def.morph_targets
-                                                            {
-                                                                while defs.len() <= slot as usize {
-                                                                    defs.push(crate::gpu::particle::types::MorphTargetDef {
-                                                                        source: String::new(), color: None,
-                                                                    });
-                                                                }
-                                                                defs[slot as usize] = def;
-                                                            }
-                                                            log::info!(
-                                                                "Loaded morph video frame into slot {}: {}",
-                                                                slot,
-                                                                label
-                                                            );
-                                                        }
-                                                    }
-                                                    ps.upload_morph_targets(
-                                                        &app.gpu.device,
-                                                        &app.gpu.queue,
-                                                    );
-                                                }
-                                            } else {
-                                                #[cfg(feature = "video")]
-                                                {
-                                                    let path_clone = path.clone();
-                                                    if request.as_obstacle {
-                                                        ps.set_obstacle_video(
-                                                            &app.gpu.device,
-                                                            &app.gpu.queue,
-                                                            frames,
-                                                            delays_ms,
-                                                            path_clone,
-                                                        );
-                                                        log::info!(
-                                                            "Loaded obstacle video: {}",
-                                                            path
-                                                        );
-                                                    } else {
-                                                        ps.set_video_source(
-                                                            &app.gpu.queue,
-                                                            frames,
-                                                            delays_ms,
-                                                            path_clone,
-                                                        );
-                                                        // A preset restore carries the
-                                                        // transport it saved (#3159).
-                                                        if let Some(playback) =
-                                                            ps.source.playback_mut()
-                                                        {
-                                                            if let Some(spd) = request.video_speed {
-                                                                playback.speed = spd;
-                                                            }
-                                                            if let Some(lp) = request.video_looping
-                                                            {
-                                                                playback.looping = lp;
-                                                            }
-                                                        }
-                                                        log::info!(
-                                                            "Loaded animated particle source: {}",
-                                                            path,
-                                                        );
-                                                    }
-                                                }
-                                                #[cfg(not(feature = "video"))]
-                                                {
-                                                    // Without the video feature this really
-                                                    // IS a still — the first frame and
-                                                    // nothing more. It used to set only
-                                                    // has_aux_data, leaving every source
-                                                    // field pointing at whatever was loaded
-                                                    // before it (#2011).
-                                                    if let Some(frame) = frames.first() {
-                                                        let aux = crate::gpu::particle::image_source::sample_rgba_buffer(
-                                                            &frame.data, frame.width, frame.height,
-                                                            &ps.sample_def,
-                                                            ps.max_particles,
-                                                        );
-                                                        if !aux.is_empty() {
-                                                            ps.update_aux_in_place(
-                                                                &app.gpu.queue,
-                                                                &aux,
-                                                            );
-                                                            ps.store_current_aux(aux);
-                                                            ps.has_aux_data = true;
-                                                        }
-                                                    }
-                                                    ps.set_source(
-                                                        crate::gpu::particle::ParticleSource::Image {
-                                                            path: path.clone(),
-                                                        },
-                                                    );
-                                                    let _ = (path, delays_ms);
-                                                }
+                                                let _ = (path, delays_ms);
                                             }
                                         }
-                                        crate::gpu::particle::ParticleSourceResult::Model {
-                                            path,
-                                        } => {
-                                            // The dialog thread only picked the file
-                                            // (#1993); rastering it needs the device,
-                                            // so the work lands here.
-                                            let def = ps.model_sample.clone();
-                                            let p = std::path::Path::new(&path);
-                                            // A morph effect has no meaningful "base"
-                                            // source — its aux is four interleaved
-                                            // slots — so a model always becomes a
-                                            // TARGET there, whether it arrived from the
-                                            // morph row or from the main picker.
-                                            let outcome = if ps.morph_state.is_some() {
+                                    }
+                                    crate::gpu::particle::ParticleSourceResult::Model { path } => {
+                                        // The dialog thread only picked the file
+                                        // (#1993); rastering it needs the device,
+                                        // so the work lands here.
+                                        let def = ps.model_sample.clone();
+                                        let p = std::path::Path::new(&path);
+                                        // A morph effect has no meaningful "base"
+                                        // source — its aux is four interleaved
+                                        // slots — so a model always becomes a
+                                        // TARGET there, whether it arrived from the
+                                        // morph row or from the main picker.
+                                        let outcome =
+                                            if ps.morph_state.is_some() {
                                                 ps.apply_model_morph_target(
                                                     &app.gpu.device,
                                                     &app.gpu.queue,
@@ -3260,26 +2954,25 @@ impl ApplicationHandler for FosforaApp {
                                                 )
                                                 .map(|n| format!("source ({n} particles)"))
                                             };
-                                            match outcome {
-                                                Ok(where_) => log::info!(
-                                                    "Loaded particle model {path} into {where_}"
-                                                ),
-                                                Err(e) => {
-                                                    log::error!("Model source load failed: {e}");
-                                                    app.status_error = Some((
-                                                        format!("Model source: {e}"),
-                                                        std::time::Instant::now(),
-                                                    ));
-                                                }
+                                        match outcome {
+                                            Ok(where_) => log::info!(
+                                                "Loaded particle model {path} into {where_}"
+                                            ),
+                                            Err(e) => {
+                                                log::error!("Model source load failed: {e}");
+                                                app.status_error = Some((
+                                                    format!("Model source: {e}"),
+                                                    std::time::Instant::now(),
+                                                ));
                                             }
                                         }
-                                        crate::gpu::particle::ParticleSourceResult::Error(e) => {
-                                            log::error!("Particle source load failed: {e}");
-                                            app.status_error = Some((
-                                                format!("Particle source: {e}"),
-                                                std::time::Instant::now(),
-                                            ));
-                                        }
+                                    }
+                                    crate::gpu::particle::ParticleSourceResult::Error(e) => {
+                                        log::error!("Particle source load failed: {e}");
+                                        app.status_error = Some((
+                                            format!("Particle source: {e}"),
+                                            std::time::Instant::now(),
+                                        ));
                                     }
                                 }
                             }
