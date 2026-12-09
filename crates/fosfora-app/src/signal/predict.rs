@@ -14,7 +14,8 @@
 //!   input can dent it mid-build — the failure that killed the old slope term
 //!   (re-tested in the 2026-08 study: slope still did not earn in).
 //! - Episodes end on a drop (collapse to [`DROP_COLLAPSE`], guaranteeing the
-//!   bench metric's re-arm), a failed build, or a timeout.
+//!   bench metric's re-arm), a failed build, a timeout, or [`SILENCE_SECS`] of
+//!   silence.
 //!
 //! Every constant here was calibrated against 374 Harmonix tracks and frozen
 //! before implementation (`bench/analyze_predict_drop.py`), then re-frozen
@@ -25,6 +26,7 @@
 //! withdrawal signal remains as in-episode evidence.
 
 use crate::audio::features::AudioFeatures;
+use crate::audio::loudness::{LUFS_MIN, LUFS_SPAN_LU};
 
 use super::clock::BarClock;
 use super::phrase::PhraseState;
@@ -43,6 +45,20 @@ const EXIT_LEVEL: f32 = 0.35;
 const EXIT_SUSTAIN_BARS: f64 = 1.0;
 /// Safety: no build lasts this long — release rather than stick at 0.5+.
 const MAX_EPISODE_BARS: f64 = 24.0;
+/// Momentary loudness under this is silence. The same level the loudness meter's
+/// silence gate opens at, read here off `loudness_m` (-60..0 LUFS mapped to 0..1),
+/// which is the level signal the frame carries. The gate's own flag is not in it.
+const SILENCE_LUFS: f32 = -55.0;
+/// This much continuous silence ends an episode and clears the commit gate: a
+/// pause or a gap between tracks is not a build. `buildup` cannot end it, because
+/// in digital silence it rests at 0.354, above [`EXIT_LEVEL`]. Measured on the
+/// 2026-10-23 EDM capture (board #4495): the 45.7 s hold through a 27 s pause
+/// becomes 5.2 s, with the drop fires of the three marked sessions unchanged
+/// (63 fires, 26 on placed drops).
+const SILENCE_SECS: f64 = 1.0;
+/// A longer step than this between frames is a stall, not silence, and counts
+/// as this much.
+const SILENCE_MAX_STEP_SECS: f64 = 0.5;
 /// Emitted the hop a drop fires: prediction resolved, start over.
 const DROP_COLLAPSE: f32 = 0.15;
 
@@ -107,6 +123,10 @@ pub struct DropPredictor {
     kick_armed: bool,
     last_kick_ts: f64,
     kicks_in_episode: u32,
+
+    // Silence run (see [`SILENCE_SECS`]).
+    silent_secs: f64,
+    last_ts: f64,
 }
 
 impl DropPredictor {
@@ -129,6 +149,8 @@ impl DropPredictor {
             kick_armed: true,
             last_kick_ts: f64::NEG_INFINITY,
             kicks_in_episode: 0,
+            silent_secs: 0.0,
+            last_ts: 0.0,
         }
     }
 
@@ -162,6 +184,21 @@ impl DropPredictor {
             if self.committed {
                 self.kicks_in_episode += 1;
             }
+        }
+
+        // Silence ends the episode and holds the commit gate empty while it lasts.
+        let step = (ts - self.last_ts).clamp(0.0, SILENCE_MAX_STEP_SECS);
+        self.last_ts = ts;
+        if f.loudness_m * LUFS_SPAN_LU + LUFS_MIN < SILENCE_LUFS {
+            self.silent_secs += step;
+        } else {
+            self.silent_secs = 0.0;
+        }
+        if self.silent_secs >= SILENCE_SECS {
+            self.committed = false;
+            self.acc_bars = 0.0;
+            self.episode_peak = 0.0;
+            return self.idle(f);
         }
 
         // A drop resolves everything, committed or not.
@@ -301,6 +338,8 @@ mod tests {
                     let mut f = AudioFeatures::zeroed();
                     f.bar_index = self.bar as f32;
                     f.bar_phase = hop as f32 / HOPS_PER_BAR as f32;
+                    // Audible unless a test says otherwise: an all-zero frame is silence.
+                    f.loudness_m = level(-10.0);
                     setup(&mut f, self.bar, hop);
                     let v = self.pr.process(&f, &Self::phrase(), self.ts);
                     self.values.push(v);
@@ -412,6 +451,72 @@ mod tests {
             "collapse on the drop hop: {drop_hop}"
         );
         assert!(d.last() < 0.35, "stays re-armable after: {}", d.last());
+    }
+
+    /// `loudness_m` for a level in LUFS.
+    fn level(lufs: f32) -> f32 {
+        (lufs - LUFS_MIN) / LUFS_SPAN_LU
+    }
+
+    /// An imminent episode, then `silent_hops` hops at `lufs` with `buildup`
+    /// resting where it does in digital silence (above the exit level).
+    fn imminent_then_quiet(lufs: f32, silent_hops: u32) -> Driver {
+        let mut d = Driver::new();
+        d.bars(6, |f, _, _| {
+            f.sub_bass = 0.6;
+            f.loudness_s = 0.6;
+        });
+        d.bars(6, |f, _, _| {
+            f.buildup = 0.85;
+            f.sub_bass = 0.05;
+            f.loudness_s = 0.6;
+        });
+        assert!(d.last() > 0.8, "imminent before the quiet: {}", d.last());
+        let mut left = silent_hops;
+        while left > 0 {
+            d.bars(1, |f, _, hop| {
+                f.buildup = 0.354;
+                if hop < left {
+                    f.loudness_m = level(lufs);
+                }
+            });
+            left = left.saturating_sub(HOPS_PER_BAR);
+        }
+        d
+    }
+
+    /// Board #4495: the warning stayed on through a pause, because `buildup`
+    /// rests above the exit level in silence. One second of silence ends it.
+    #[test]
+    fn a_second_of_silence_releases_an_imminent_episode() {
+        // Hops are 1/12 s: 16 of them are 1.33 s of silence, then the level returns.
+        let d = imminent_then_quiet(-60.0, 16);
+        let at = d.values.len() - HOPS_PER_BAR as usize;
+        assert!(
+            d.values[at + 9] > 0.8,
+            "held at 0.83 s: {}",
+            d.values[at + 9]
+        );
+        assert!(
+            d.values[at + 13] < 0.35,
+            "released by 1.17 s of silence: {}",
+            d.values[at + 13]
+        );
+        assert!(d.last() < 0.35, "stays released: {}", d.last());
+    }
+
+    /// A gap shorter than the threshold (a pre-drop stop) keeps the episode.
+    #[test]
+    fn silence_under_a_second_keeps_the_episode() {
+        let d = imminent_then_quiet(-60.0, 10);
+        assert!(d.last() > 0.8, "still imminent: {}", d.last());
+    }
+
+    /// A breakdown that is quiet but above the silence level is not silence.
+    #[test]
+    fn a_quiet_breakdown_above_the_silence_level_keeps_the_episode() {
+        let d = imminent_then_quiet(-50.0, 4 * HOPS_PER_BAR);
+        assert!(d.last() > 0.8, "still imminent: {}", d.last());
     }
 
     /// Quiet music never predicts.

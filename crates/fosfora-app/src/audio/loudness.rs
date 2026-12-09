@@ -19,7 +19,7 @@
 //! depending on L/R correlation, and read fully anti-phase content as silence.
 
 /// LUFS mapped to 0.0 at this level.
-const LUFS_MIN: f32 = -60.0;
+pub const LUFS_MIN: f32 = -60.0;
 /// LUFS mapped to 1.0 at this level.
 const LUFS_MAX: f32 = 0.0;
 /// Floor substituted for `-inf` LUFS on (near-)silence so downstream math stays finite.
