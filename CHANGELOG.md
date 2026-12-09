@@ -3,7 +3,7 @@
 <!-- Release workflow extracts notes between ## vX.Y.Z headers via awk. -->
 <!-- Keep the "## vX.Y.Z — date" format for automatic release notes. -->
 
-## Unreleased
+## v2.9.1 — 2026-12-09
 
 ### Changed
 - **Recording and the NDI, v4l2, Spout and Syphon outputs reuse their frame buffers.** Each active output allocated a new frame-sized buffer every frame, 8.3 MB at 1080p.
