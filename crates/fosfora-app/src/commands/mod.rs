@@ -12,9 +12,11 @@
 
 mod preset;
 mod recording;
+mod scene;
 
 pub use preset::PresetCommand;
 pub use recording::{RecordingCommand, RecordingSetting};
+pub use scene::{SceneCommand, TimelineEdit};
 
 use crate::app::App;
 
@@ -23,6 +25,7 @@ use crate::app::App;
 pub enum UiCommand {
     Preset(PresetCommand),
     Recording(RecordingCommand),
+    Scene(SceneCommand),
 }
 
 /// The commands sent since the last take, oldest first.
@@ -70,6 +73,7 @@ impl App {
         match command {
             UiCommand::Preset(c) => preset::apply(self, c),
             UiCommand::Recording(c) => recording::apply(self, c),
+            UiCommand::Scene(c) => scene::apply(self, c),
         }
     }
 }

@@ -18,7 +18,6 @@ use fosfora_app::output_window;
 use fosfora_app::params;
 use fosfora_app::paths;
 use fosfora_app::recording;
-use fosfora_app::scene;
 use fosfora_app::settings;
 use fosfora_app::signal;
 #[cfg(all(target_os = "windows", feature = "spout"))]
@@ -323,16 +322,18 @@ impl ApplicationHandler for FosforaApp {
                     KeyCode::Space
                         // Scene: go to next cue (when timeline has cues)
                         if !app.timeline.cues.is_empty() => {
-                            app.egui_overlay.context().data_mut(|d| {
-                                d.insert_temp(egui::Id::new("scene_go_next"), true);
-                            });
+                            commands::send(
+                                &app.egui_overlay.context(),
+                                commands::SceneCommand::GoNext,
+                            );
                         }
                     KeyCode::KeyT
                         // Toggle timeline active (when cues loaded)
                         if !app.timeline.cues.is_empty() => {
-                            app.egui_overlay.context().data_mut(|d| {
-                                d.insert_temp(egui::Id::new("scene_toggle_play"), true);
-                            });
+                            commands::send(
+                                &app.egui_overlay.context(),
+                                commands::SceneCommand::TogglePlay,
+                            );
                         }
                     KeyCode::KeyB
                         if !app.shader_editor.open => {
@@ -2180,106 +2181,24 @@ impl ApplicationHandler for FosforaApp {
                     app.apply(command);
                 }
 
-                // Handle scene UI signals
-                let save_scene: Option<String> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("save_scene")));
-                if let Some(name) = save_scene {
-                    let is_new = !app.scene_store.scenes.iter().any(|(n, _)| n == &name);
-                    if is_new {
-                        // New scene: clear timeline so user starts with a blank cue list
-                        app.timeline.cues.clear();
-                        app.timeline.stop();
-                        app.timeline.loop_mode = false;
-                        app.timeline.advance_mode = crate::scene::types::AdvanceMode::Manual;
-                    }
-                    let set = crate::scene::types::SceneSet {
-                        version: 1,
-                        name: name.clone(),
-                        cues: app.timeline.cues.clone(),
-                        loop_mode: app.timeline.loop_mode,
-                        advance_mode: app.timeline.advance_mode,
-                    };
-                    if let Err(e) = app.scene_store.save(&name, set) {
-                        log::error!("Failed to save scene: {e}");
-                    }
-                }
-                let load_scene_idx: Option<usize> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("load_scene")));
-                if let Some(idx) = load_scene_idx {
-                    app.load_scene(idx);
-                }
-                // Opening a scene edits it without playing it (#3173).
-                let open_scene: Option<usize> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("open_scene")));
-                if let Some(idx) = open_scene {
-                    app.open_scene(idx);
-                }
-                let rename_scene: Option<(usize, String)> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("scene_rename")));
-                if let Some((idx, name)) = rename_scene {
-                    if let Err(e) = app.scene_store.rename(idx, &name) {
-                        app.status_error = Some((
-                            format!("Could not rename the scene: {e}"),
-                            std::time::Instant::now(),
-                        ));
-                    }
-                }
-                let duplicate_scene: Option<usize> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("scene_duplicate")));
-                if let Some(idx) = duplicate_scene {
-                    if let Err(e) = app.scene_store.duplicate(idx) {
-                        app.status_error = Some((
-                            format!("Could not duplicate the scene: {e}"),
-                            std::time::Instant::now(),
-                        ));
-                    }
-                }
-                let delete_scene: Option<usize> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("delete_scene")));
-                if let Some(idx) = delete_scene {
-                    if let Err(e) = app.scene_store.delete(idx) {
-                        log::error!("Failed to delete scene: {e}");
-                    }
-                }
-                let scene_go_next: Option<bool> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("scene_go_next")));
-                if scene_go_next.is_some() {
-                    let event = app.timeline.go_next();
-                    app.process_timeline_event(event);
-                }
-                let scene_go_prev: Option<bool> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("scene_go_prev")));
-                if scene_go_prev.is_some() {
-                    let event = app.timeline.go_prev();
-                    app.process_timeline_event(event);
-                }
-                let scene_toggle_play: Option<bool> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("scene_toggle_play")));
-                if scene_toggle_play.is_some() {
-                    if app.timeline.active {
-                        app.timeline.stop();
-                    } else if !app.timeline.cues.is_empty() {
-                        let event = app.timeline.start(0);
-                        app.process_timeline_event(event);
-                    }
+                // Scene requests from the interface. The stored scenes and
+                // the transport come before the binding bus's triggers, the
+                // cue edits after, as they did when each had its own key.
+                let scene_commands = commands::take_where(&app.egui_overlay.context(), |c| {
+                    matches!(c, UiCommand::Scene(_))
+                });
+                let (cue_edits, transport): (Vec<_>, Vec<_>) =
+                    scene_commands.into_iter().partition(|c| {
+                        use commands::SceneCommand as S;
+                        matches!(
+                            c,
+                            UiCommand::Scene(
+                                S::AddCue(_) | S::InsertCue { .. } | S::JumpToCue(_) | S::Edit(_)
+                            )
+                        )
+                    });
+                for command in transport {
+                    app.apply(command);
                 }
 
                 // Drain scene transport triggers from binding bus
@@ -2301,150 +2220,8 @@ impl ApplicationHandler for FosforaApp {
                     }
                 }
 
-                let add_cue: Option<String> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("scene_add_cue")));
-                let mut scene_dirty = false;
-                if let Some(preset_name) = add_cue {
-                    let cue = app.new_cue(preset_name);
-                    app.timeline.cues.push(cue);
-                    scene_dirty = true;
-                }
-                // The workspace's cue strip (#3173): a preset dropped between
-                // cues, a cue dragged to a new place, a cue's name, and a
-                // Timer cue that waits for Go instead.
-                let ctx = app.egui_overlay.context().clone();
-                let take = |key: &str| egui::Id::new(key);
-                if let Some((name, at)) =
-                    ctx.data_mut(|d| d.remove_temp::<(String, usize)>(take("scene_insert_cue")))
-                {
-                    let cue = app.new_cue(name);
-                    app.timeline.insert_cue(at, cue);
-                    scene_dirty = true;
-                }
-                if let Some((from, to)) =
-                    ctx.data_mut(|d| d.remove_temp::<(usize, usize)>(take("scene_move_cue")))
-                {
-                    app.timeline.move_cue(from, to);
-                    scene_dirty = true;
-                }
-                if let Some((idx, label)) =
-                    ctx.data_mut(|d| d.remove_temp::<(usize, String)>(take("scene_set_cue_label")))
-                {
-                    if let Some(cue) = app.timeline.cues.get_mut(idx) {
-                        let label = label.trim();
-                        cue.label = (!label.is_empty()).then(|| label.to_string());
-                        scene_dirty = true;
-                    }
-                }
-                if let Some(idx) =
-                    ctx.data_mut(|d| d.remove_temp::<usize>(take("scene_clear_cue_hold")))
-                {
-                    if let Some(cue) = app.timeline.cues.get_mut(idx) {
-                        cue.hold_secs = None;
-                        scene_dirty = true;
-                    }
-                }
-                let scene_jump: Option<usize> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("scene_jump_to_cue")));
-                if let Some(cue_idx) = scene_jump {
-                    let event = app.timeline.go_to_cue(cue_idx);
-                    app.process_timeline_event(event);
-                }
-                let scene_loop: Option<bool> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("scene_set_loop")));
-                if let Some(loop_mode) = scene_loop {
-                    app.timeline.loop_mode = loop_mode;
-                    scene_dirty = true;
-                }
-                let scene_remove_cue: Option<usize> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("scene_remove_cue")));
-                if let Some(cue_idx) = scene_remove_cue {
-                    if cue_idx < app.timeline.cues.len() {
-                        app.timeline.cues.remove(cue_idx);
-                        app.timeline.notify_cue_removed(cue_idx);
-                        scene_dirty = true;
-                    }
-                }
-                // Per-cue transition type
-                let set_cue_transition: Option<(usize, crate::scene::types::TransitionType)> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("scene_set_cue_transition")));
-                if let Some((idx, tt)) = set_cue_transition {
-                    if let Some(cue) = app.timeline.cues.get_mut(idx) {
-                        cue.transition = tt;
-                        scene_dirty = true;
-                    }
-                }
-                // Per-cue transition duration
-                let set_cue_dur: Option<(usize, f32)> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("scene_set_cue_transition_secs")));
-                if let Some((idx, secs)) = set_cue_dur {
-                    if let Some(cue) = app.timeline.cues.get_mut(idx) {
-                        cue.transition_secs = secs;
-                        scene_dirty = true;
-                    }
-                }
-                // Advance mode
-                let set_advance: Option<u32> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("scene_set_advance_mode")));
-                if let Some(mode_id) = set_advance {
-                    app.timeline.advance_mode = match mode_id {
-                        1 => {
-                            // Initialize hold_secs for cues that don't have one
-                            for cue in &mut app.timeline.cues {
-                                if cue.hold_secs.is_none() {
-                                    cue.hold_secs = Some(4.0);
-                                }
-                            }
-                            crate::scene::types::AdvanceMode::Timer
-                        }
-                        2 => crate::scene::types::AdvanceMode::BeatSync { beats_per_cue: 4 },
-                        _ => crate::scene::types::AdvanceMode::Manual,
-                    };
-                    scene_dirty = true;
-                }
-                // Beats per cue (BeatSync)
-                let set_bpc: Option<u32> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("scene_set_beats_per_cue")));
-                if let Some(bpc) = set_bpc {
-                    if let crate::scene::types::AdvanceMode::BeatSync {
-                        ref mut beats_per_cue,
-                    } = app.timeline.advance_mode
-                    {
-                        *beats_per_cue = bpc;
-                        scene_dirty = true;
-                    }
-                }
-                // Per-cue hold seconds (Timer mode)
-                let set_hold: Option<(usize, f32)> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("scene_set_cue_hold_secs")));
-                if let Some((idx, hold)) = set_hold {
-                    if let Some(cue) = app.timeline.cues.get_mut(idx) {
-                        cue.hold_secs = Some(hold);
-                        scene_dirty = true;
-                    }
-                }
-
-                // Auto-save scene after any cue/timeline mutation
-                if scene_dirty {
-                    app.autosave_scene();
+                for command in cue_edits {
+                    app.apply(command);
                 }
 
                 // Handle lattice panel signals — apply edits to the active effect's

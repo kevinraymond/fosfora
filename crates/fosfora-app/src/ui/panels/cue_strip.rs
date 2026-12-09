@@ -14,6 +14,7 @@ use egui::{Align, Color32, Id, Layout, Rect, RichText, ScrollArea, Sense, Stroke
 use egui::{Vec2, pos2, vec2};
 
 use super::scene_panel::{CueDisplayInfo, SceneInfo};
+use crate::commands::{self, PresetCommand, SceneCommand, TimelineEdit};
 use crate::scene::timeline::{TimelineInfo, TimelineInfoState};
 use crate::scene::types::{AdvanceMode, TransitionType};
 use crate::ui::theme::colors::{ThemeColors, theme_colors};
@@ -44,10 +45,6 @@ pub struct PresetDrag {
 #[derive(Clone, Copy)]
 struct CueDrag {
     index: usize,
-}
-
-fn send<T: Clone + Send + Sync + 'static>(ctx: &egui::Context, key: &str, v: T) {
-    ctx.data_mut(|d| d.insert_temp(Id::new(key), v));
 }
 
 fn selected_id() -> Id {
@@ -172,7 +169,13 @@ fn scene_list(ui: &mut Ui, info: &SceneInfo) {
             });
             if r.lost_focus() || esc {
                 if enter && !esc && text.trim() != name.as_str() {
-                    send(&ctx, "scene_rename", (i, text.trim().to_string()));
+                    commands::send(
+                        &ctx,
+                        SceneCommand::Rename {
+                            index: i,
+                            name: text.trim().to_string(),
+                        },
+                    );
                 }
                 ctx.data_mut(|d| d.remove::<(String, String)>(rename_id));
             } else {
@@ -188,7 +191,7 @@ fn scene_list(ui: &mut Ui, info: &SceneInfo) {
                         .strong(),
                 );
                 if ui.button(RichText::new("Delete").size(12.0)).clicked() {
-                    send(&ctx, "delete_scene", i);
+                    commands::send(&ctx, SceneCommand::Delete(i));
                     ctx.data_mut(|d| d.remove::<String>(armed_id));
                 }
                 if ui.button(RichText::new("Keep").size(12.0)).clicked() {
@@ -200,20 +203,20 @@ fn scene_list(ui: &mut Ui, info: &SceneInfo) {
 
         let r = scene_row(ui, name, current, current && playing, &tc);
         if r.double_clicked() {
-            send(&ctx, "load_scene", i);
+            commands::send(&ctx, SceneCommand::Load(i));
         } else if r.clicked() && !current {
-            send(&ctx, "open_scene", i);
+            commands::send(&ctx, SceneCommand::Open(i));
         }
         let r = r.on_hover_text("Click to open, double-click to play. Right-click for more.");
         r.context_menu(|ui| {
             if ui.button("Play").clicked() {
-                send(&ctx, "load_scene", i);
+                commands::send(&ctx, SceneCommand::Load(i));
             }
             if ui.button("Rename").clicked() {
                 ctx.data_mut(|d| d.insert_temp(rename_id, (name.clone(), name.clone())));
             }
             if ui.button("Duplicate").clicked() {
-                send(&ctx, "scene_duplicate", i);
+                commands::send(&ctx, SceneCommand::Duplicate(i));
             }
             ui.separator();
             if ui.button("Delete…").clicked() {
@@ -228,7 +231,7 @@ fn scene_list(ui: &mut Ui, info: &SceneInfo) {
     });
     if new.clicked() {
         let name = crate::scene::store::first_free_name(&info.scene_store_names, "Scene");
-        send(&ctx, "save_scene", name.clone());
+        commands::send(&ctx, SceneCommand::Save(name.clone()));
         // Named at once, ready to rename.
         ctx.data_mut(|d| d.insert_temp(rename_id, (name.clone(), name)));
     }
@@ -298,7 +301,7 @@ fn transport(ui: &mut Ui, tl: &TimelineInfo, has_cues: bool) {
                 .on_hover_text("Play from the first cue (T)")
                 .on_disabled_hover_text("Add a cue first.");
             if b.clicked() {
-                send(&ctx, "scene_toggle_play", true);
+                commands::send(&ctx, SceneCommand::TogglePlay);
             }
         } else {
             if ui
@@ -306,13 +309,13 @@ fn transport(ui: &mut Ui, tl: &TimelineInfo, has_cues: bool) {
                 .on_hover_text("Stop (T)")
                 .clicked()
             {
-                send(&ctx, "scene_toggle_play", true);
+                commands::send(&ctx, SceneCommand::TogglePlay);
             }
             if ui
                 .button(RichText::new("\u{25C0}  Prev").size(13.0))
                 .clicked()
             {
-                send(&ctx, "scene_go_prev", true);
+                commands::send(&ctx, SceneCommand::GoPrev);
             }
             let go = egui::Button::new(
                 RichText::new("Go  \u{25B6}")
@@ -323,7 +326,7 @@ fn transport(ui: &mut Ui, tl: &TimelineInfo, has_cues: bool) {
             .fill(tc.selection)
             .min_size(vec2(96.0, 0.0));
             if ui.add(go).on_hover_text("Next cue (Space)").clicked() {
-                send(&ctx, "scene_go_next", true);
+                commands::send(&ctx, SceneCommand::GoNext);
             }
         }
 
@@ -349,7 +352,12 @@ fn transport(ui: &mut Ui, tl: &TimelineInfo, has_cues: bool) {
                 .clicked()
                 && m != mode
             {
-                send(&ctx, "scene_set_advance_mode", m);
+                let to = match m {
+                    1 => AdvanceMode::Timer,
+                    2 => AdvanceMode::BeatSync { beats_per_cue: 4 },
+                    _ => AdvanceMode::Manual,
+                };
+                commands::send(&ctx, TimelineEdit::SetAdvanceMode(to));
             }
         }
         if let AdvanceMode::BeatSync { beats_per_cue } = tl.advance_mode {
@@ -359,7 +367,7 @@ fn transport(ui: &mut Ui, tl: &TimelineInfo, has_cues: bool) {
                     .speed(0.1)
                     .suffix(" beats")
             }) {
-                send(&ctx, "scene_set_beats_per_cue", b);
+                commands::send(&ctx, TimelineEdit::SetBeatsPerCue(b));
             }
         }
 
@@ -370,7 +378,7 @@ fn transport(ui: &mut Ui, tl: &TimelineInfo, has_cues: bool) {
             .on_hover_text("After the last cue, go back to the first.")
             .changed()
         {
-            send(&ctx, "scene_set_loop", looping);
+            commands::send(&ctx, TimelineEdit::SetLoop(looping));
         }
     });
 }
@@ -482,7 +490,7 @@ fn strip(ui: &mut Ui, info: &SceneInfo, tl: &TimelineInfo, pics: &mut Pictures<'
                         &tl.advance_mode,
                     );
                     if c.double_clicked() {
-                        send(&ctx, "scene_jump_to_cue", i);
+                        commands::send(&ctx, SceneCommand::JumpToCue(i));
                     } else if c.clicked() {
                         select(&ctx, info, Some(i));
                     }
@@ -571,10 +579,16 @@ fn drop_between(ui: &mut Ui, area: Rect, cards: &[Rect], joints: &[Rect]) {
     if ctx.input(|i| i.pointer.any_released()) {
         if let Some((from, to)) = moves_to {
             if egui::DragAndDrop::take_payload::<CueDrag>(&ctx).is_some() {
-                send(&ctx, "scene_move_cue", (from, to));
+                commands::send(&ctx, TimelineEdit::MoveCue { from, to });
             }
         } else if let Some(p) = egui::DragAndDrop::take_payload::<PresetDrag>(&ctx) {
-            send(&ctx, "scene_insert_cue", (p.name.clone(), slot));
+            commands::send(
+                &ctx,
+                SceneCommand::InsertCue {
+                    preset: p.name.clone(),
+                    at: slot,
+                },
+            );
         }
     }
 }
@@ -825,7 +839,7 @@ fn add_card(ui: &mut Ui, info: &SceneInfo) {
                 {
                     any = true;
                     if ui.button(RichText::new(name).size(13.0)).clicked() {
-                        send(ui.ctx(), "scene_add_cue", name.clone());
+                        commands::send(ui.ctx(), SceneCommand::AddCue(name.clone()));
                         ui.data_mut(|d| d.remove::<String>(q_id));
                         ui.close();
                     }
@@ -877,7 +891,7 @@ fn edit_row(ui: &mut Ui, info: &SceneInfo, tl: &TimelineInfo) {
                 .clicked()
                 && cue.transition != t
             {
-                send(&ctx, "scene_set_cue_transition", (i, t));
+                commands::send(&ctx, TimelineEdit::SetCueTransition { cue: i, kind: t });
             }
         }
         if cue.transition != TransitionType::Cut {
@@ -893,7 +907,7 @@ fn edit_row(ui: &mut Ui, info: &SceneInfo, tl: &TimelineInfo) {
                         .max_decimals(1)
                 },
             ) {
-                send(&ctx, "scene_set_cue_transition_secs", (i, v));
+                commands::send(&ctx, TimelineEdit::SetCueTransitionSecs { cue: i, secs: v });
             }
         }
         if cue.transition == TransitionType::Dissolve {
@@ -902,9 +916,9 @@ fn edit_row(ui: &mut Ui, info: &SceneInfo, tl: &TimelineInfo) {
                 .data(|d| d.get_temp::<(TransitionType, f32, bool)>(Id::new("preset_transition")))
             {
                 crate::ui::panels::preset_panel::keep_moving_checkbox(ui, keep, |k| {
-                    crate::commands::send(
+                    commands::send(
                         &ctx,
-                        crate::commands::PresetCommand::SetTransition {
+                        PresetCommand::SetTransition {
                             kind,
                             secs,
                             keep_moving: k,
@@ -923,9 +937,9 @@ fn edit_row(ui: &mut Ui, info: &SceneInfo, tl: &TimelineInfo) {
                 .changed()
             {
                 if timed {
-                    send(&ctx, "scene_set_cue_hold_secs", (i, 4.0f32));
+                    commands::send(&ctx, TimelineEdit::SetCueHoldSecs { cue: i, secs: 4.0 });
                 } else {
-                    send(&ctx, "scene_clear_cue_hold", i);
+                    commands::send(&ctx, TimelineEdit::ClearCueHold(i));
                 }
             }
             if let Some(hold) = cue.hold_secs {
@@ -936,7 +950,7 @@ fn edit_row(ui: &mut Ui, info: &SceneInfo, tl: &TimelineInfo) {
                         .suffix(" s")
                         .max_decimals(1)
                 }) {
-                    send(&ctx, "scene_set_cue_hold_secs", (i, v));
+                    commands::send(&ctx, TimelineEdit::SetCueHoldSecs { cue: i, secs: v });
                 }
             }
         }
@@ -954,7 +968,13 @@ fn edit_row(ui: &mut Ui, info: &SceneInfo, tl: &TimelineInfo) {
         );
         if r.lost_focus() {
             if text.trim() != cue.label.as_deref().unwrap_or("") {
-                send(&ctx, "scene_set_cue_label", (i, text.clone()));
+                commands::send(
+                    &ctx,
+                    TimelineEdit::SetCueLabel {
+                        cue: i,
+                        label: text.clone(),
+                    },
+                );
             }
             ctx.data_mut(|d| d.remove::<String>(name_id));
         } else if r.has_focus() {
@@ -966,10 +986,10 @@ fn edit_row(ui: &mut Ui, info: &SceneInfo, tl: &TimelineInfo) {
             .button(RichText::new("\u{25B6}  Play from here").size(13.0))
             .clicked()
         {
-            send(&ctx, "scene_jump_to_cue", i);
+            commands::send(&ctx, SceneCommand::JumpToCue(i));
         }
         if ui.button(RichText::new("Remove").size(13.0)).clicked() {
-            send(&ctx, "scene_remove_cue", i);
+            commands::send(&ctx, TimelineEdit::RemoveCue(i));
             select(&ctx, info, None);
         }
     });
@@ -1179,12 +1199,9 @@ mod tests {
                 .rect
         }
 
-        fn take<T: Clone + Send + Sync + 'static>(&self, key: &str) -> Option<T> {
-            self.ctx.data_mut(|d| {
-                let v = d.get_temp::<T>(Id::new(key));
-                d.remove::<T>(Id::new(key));
-                v
-            })
+        /// The commands sent since the last look.
+        fn sent(&self) -> Vec<commands::UiCommand> {
+            commands::take_where(&self.ctx, |_| true)
         }
 
         /// Press at `from`, move to `to` in steps, release there.
@@ -1213,15 +1230,21 @@ mod tests {
         // Cue 1 past the middle of cue 3: it lands last.
         let (from, to) = (h.card(0).center(), h.card(2).center() + vec2(20.0, 0.0));
         h.drag(from, to);
-        assert_eq!(h.take::<(usize, usize)>("scene_move_cue"), Some((0, 2)));
+        assert_eq!(
+            h.sent(),
+            vec![TimelineEdit::MoveCue { from: 0, to: 2 }.into()]
+        );
         // Dropped on its own place, it stays.
         let from = h.card(1).center();
         h.drag(from, from + vec2(10.0, 0.0));
-        assert_eq!(h.take::<(usize, usize)>("scene_move_cue"), None);
+        assert_eq!(h.sent(), vec![]);
         // Cue 3 before cue 1.
         let (from, to) = (h.card(2).center(), h.card(0).left_center() + vec2(4.0, 0.0));
         h.drag(from, to);
-        assert_eq!(h.take::<(usize, usize)>("scene_move_cue"), Some((2, 0)));
+        assert_eq!(
+            h.sent(),
+            vec![TimelineEdit::MoveCue { from: 2, to: 0 }.into()]
+        );
     }
 
     #[test]
@@ -1244,8 +1267,14 @@ mod tests {
             modifiers: Default::default(),
         }]);
         assert_eq!(
-            h.take::<(String, usize)>("scene_insert_cue"),
-            Some(("Sumi".to_string(), 1))
+            h.sent(),
+            vec![
+                SceneCommand::InsertCue {
+                    preset: "Sumi".into(),
+                    at: 1
+                }
+                .into()
+            ]
         );
     }
 
@@ -1267,10 +1296,10 @@ mod tests {
         h.frame(vec![Event::PointerMoved(at), press(true)]);
         h.frame(vec![press(false)]);
         assert_eq!(selected(&h.ctx, &h.info), Some(1));
-        assert_eq!(h.take::<usize>("scene_jump_to_cue"), None);
+        assert_eq!(h.sent(), vec![]);
         h.frame(vec![press(true)]);
         h.frame(vec![press(false)]);
-        assert_eq!(h.take::<usize>("scene_jump_to_cue"), Some(1));
+        assert_eq!(h.sent(), vec![SceneCommand::JumpToCue(1).into()]);
     }
 
     /// Twenty cues, far wider than the view, holding on `cue` with `frac`

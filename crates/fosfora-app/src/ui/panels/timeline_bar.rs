@@ -178,9 +178,7 @@ pub fn draw_timeline_bar(ui: &mut Ui, timeline: &TimelineInfo, cue_names: &[Stri
 
             // Click to jump
             if response.clicked() {
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(egui::Id::new("scene_jump_to_cue"), i);
-                });
+                crate::commands::send(ui.ctx(), crate::commands::SceneCommand::JumpToCue(i));
             }
         }
 
