@@ -367,16 +367,29 @@ impl ShellHarness {
                 self.layers[i].effect_name = Some(name);
                 self.active_layer = i;
             }
-            if let Some(i) = ctx.data_mut(|d| d.remove_temp::<usize>(egui::Id::new("select_layer")))
-                && i < self.layers.len()
-            {
-                self.active_layer = i;
-            }
-            if let Some(mode) = ctx.data_mut(|d| d.remove_temp::<u32>(egui::Id::new("layer_blend")))
-                && let Some(l) = self.layers.get_mut(self.active_layer)
-                && !l.locked
-            {
-                l.blend_mode = BlendMode::from_u32(mode);
+            // What the app does with a selection and a blend, so a test
+            // sees the next frame drawn with them. Other commands stay
+            // queued for the test to read.
+            use crate::commands::{LayerCommand, UiCommand};
+            for command in crate::commands::take_where(ctx, |c| {
+                matches!(
+                    c,
+                    UiCommand::Layer(LayerCommand::Select(_) | LayerCommand::SetBlend(_))
+                )
+            }) {
+                match command {
+                    UiCommand::Layer(LayerCommand::Select(i)) if i < self.layers.len() => {
+                        self.active_layer = i;
+                    }
+                    UiCommand::Layer(LayerCommand::SetBlend(mode)) => {
+                        if let Some(l) = self.layers.get_mut(self.active_layer)
+                            && !l.locked
+                        {
+                            l.blend_mode = mode;
+                        }
+                    }
+                    _ => {}
+                }
             }
         })
     }

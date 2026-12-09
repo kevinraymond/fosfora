@@ -35,7 +35,7 @@ use egui::{Align2, Area, Context, Id, Order, Pos2, Rect, RichText, Sense, Ui, Ve
 
 use super::theme::colors::theme_colors;
 use super::theme::tokens::{BODY_SIZE, SMALL_SIZE};
-use crate::commands::{self, PresetCommand, UiCommand};
+use crate::commands::{self, LayerCommand, PresetCommand, UiCommand};
 
 /// A part of the interface a tour can point at.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -526,7 +526,7 @@ pub fn start_layer(ctx: &Context, i: usize) {
     use super::panels::catalog_panel::{CatalogDrop, send_drop};
     send_drop(ctx, STARTER_EFFECT.to_string(), CatalogDrop::Replace(i));
     super::panels::stack_panel::select_layer(ctx, i);
-    ctx.data_mut(|d| d.insert_temp(Id::new("layer_blend"), STARTER_BLEND.as_u32()));
+    commands::send(ctx, LayerCommand::SetBlend(STARTER_BLEND));
 }
 
 /// The Layers and blending tour: the stack, how one layer lands on it, its
@@ -649,9 +649,6 @@ pub fn gate(ctx: &Context) {
         return;
     }
     ctx.data_mut(|d| {
-        for key in LEAVING_USIZE {
-            d.remove::<usize>(Id::new(key));
-        }
         for key in LEAVING_BOOL {
             d.remove::<bool>(Id::new(key));
         }
@@ -663,21 +660,24 @@ pub fn gate(ctx: &Context) {
 
 /// The commands [`gate`] drops.
 fn leaves_the_view(command: &UiCommand) -> bool {
-    matches!(command, UiCommand::Preset(PresetCommand::Load(_)))
+    use LayerCommand as L;
+    matches!(
+        command,
+        UiCommand::Preset(PresetCommand::Load(_))
+            | UiCommand::Layer(
+                L::Add | L::Remove(_) | L::ClearAll | L::OpenTramaOnMaster | L::OpenTramaOnLayer(_)
+            )
+    )
 }
 
 /// The requests [`gate`] drops, by the type each is sent as.
-const LEAVING_USIZE: [&str; 2] = ["open_trama_on_layer", "remove_layer"];
-const LEAVING_BOOL: [&str; 9] = [
-    "open_trama_on_master",
+const LEAVING_BOOL: [&str; 6] = [
     "open_binding_matrix",
     "new_effect_prompt",
     "copy_builtin_prompt",
     "open_shader_editor",
     "request_hide_overlay",
-    "add_layer",
     "add_media_layer",
-    "clear_all_layers",
 ];
 const LEAVING_U32: &str = "add_webcam_layer";
 /// A control's Bind: (layer, control name).
@@ -688,14 +688,9 @@ const LEAVING_PARAM: &str = "bind_param";
 #[cfg(test)]
 pub(crate) fn leaving_requested(ctx: &Context) -> Option<&'static str> {
     ctx.data(|d| {
-        LEAVING_USIZE
+        LEAVING_BOOL
             .into_iter()
-            .find(|k| d.get_temp::<usize>(Id::new(*k)).is_some())
-            .or_else(|| {
-                LEAVING_BOOL
-                    .into_iter()
-                    .find(|k| d.get_temp::<bool>(Id::new(*k)).is_some())
-            })
+            .find(|k| d.get_temp::<bool>(Id::new(*k)).is_some())
             .or_else(|| d.get_temp::<u32>(Id::new(LEAVING_U32)).map(|_| LEAVING_U32))
             .or_else(|| {
                 d.get_temp::<(usize, String)>(Id::new(LEAVING_PARAM))
@@ -1358,10 +1353,7 @@ mod tests {
         h.ctx
             .data_mut(|d| d.insert_temp(Id::new("v2_master_selected"), true));
         go_to(&h.ctx, Tour::FirstRun, 1);
-        assert_eq!(
-            h.ctx.data(|d| d.get_temp::<usize>(Id::new("select_layer"))),
-            Some(0)
-        );
+        assert!(commands::any_queued(&h.ctx, |c| *c == LayerCommand::Select(0).into()));
         h.settle(3);
         assert!(!crate::ui::panels::stack_panel::master_selected(&h.ctx));
     }
@@ -1375,14 +1367,16 @@ mod tests {
         start(&h.ctx, Tour::FirstRun);
         h.settle(3);
         h.ctx.data_mut(|d| {
-            d.insert_temp(Id::new("open_trama_on_layer"), 0usize);
             d.insert_temp(Id::new("open_binding_matrix"), true);
             d.insert_temp(Id::new("open_shader_editor"), true);
             d.insert_temp(Id::new("bind_param"), (1usize, "trail_decay".to_string()));
         });
         commands::send(&h.ctx, PresetCommand::Load(1));
+        commands::send(&h.ctx, LayerCommand::OpenTramaOnLayer(0));
         h.settle(1);
         assert_eq!(leaving_requested(&h.ctx), None);
+        // Asked of the queue itself, not through the gate's own list.
+        assert_eq!(commands::take_where(&h.ctx, |_| true), vec![]);
         assert!(!h.matrix.open, "a request opened the matrix mid-tour");
     }
 

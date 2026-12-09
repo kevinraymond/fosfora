@@ -10,10 +10,12 @@
 //! [`take_where`] at the place it used to read that area's keys, which keeps
 //! the order of work within a frame.
 
+mod layer;
 mod preset;
 mod recording;
 mod scene;
 
+pub use layer::LayerCommand;
 pub use preset::PresetCommand;
 pub use recording::{RecordingCommand, RecordingSetting};
 pub use scene::{SceneCommand, TimelineEdit};
@@ -23,6 +25,7 @@ use crate::app::App;
 /// One request from the interface.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiCommand {
+    Layer(LayerCommand),
     Preset(PresetCommand),
     Recording(RecordingCommand),
     Scene(SceneCommand),
@@ -71,6 +74,7 @@ impl App {
     /// Carry out one request from the interface.
     pub fn apply(&mut self, command: UiCommand) {
         match command {
+            UiCommand::Layer(c) => layer::apply(self, c),
             UiCommand::Preset(c) => preset::apply(self, c),
             UiCommand::Recording(c) => recording::apply(self, c),
             UiCommand::Scene(c) => scene::apply(self, c),
