@@ -2,7 +2,7 @@
 # `cargo ratchet --update` lowers them. See xtask/src/ratchet.rs for what
 # each one counts.
 insert_temp = 230
-remove_temp = 176
+remove_temp = 168
 result_string = 120
 long_functions = 103
 allow_dead_code = 128

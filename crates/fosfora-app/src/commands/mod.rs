@@ -1,0 +1,94 @@
+//! What the interface asks the app to do.
+//!
+//! A panel calls [`send`] with a [`UiCommand`]. The frontend takes the queued
+//! commands once the interface is drawn and hands each to [`App::apply`]. The
+//! queue has one key and one type, so a request cannot be lost to a mistyped
+//! key or to a reader that expects another type.
+//!
+//! The string-keyed requests in `main.rs` move here one area at a time (GH
+//! #144). Until they all have, `main.rs` takes each area's commands with
+//! [`take_where`] at the place it used to read that area's keys, which keeps
+//! the order of work within a frame.
+
+mod recording;
+
+pub use recording::{RecordingCommand, RecordingSetting};
+
+use crate::app::App;
+
+/// One request from the interface.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UiCommand {
+    Recording(RecordingCommand),
+}
+
+/// The commands sent since the last take, oldest first.
+#[derive(Clone, Default)]
+struct Queue(Vec<UiCommand>);
+
+fn queue_id() -> egui::Id {
+    egui::Id::new("ui_commands")
+}
+
+/// Queue a command for the app.
+pub fn send(ctx: &egui::Context, command: impl Into<UiCommand>) {
+    let command = command.into();
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<Queue>(queue_id())
+            .0
+            .push(command);
+    });
+}
+
+/// Take the queued commands `pick` accepts, in the order they were sent.
+/// The others stay queued, in their order.
+pub fn take_where(ctx: &egui::Context, mut pick: impl FnMut(&UiCommand) -> bool) -> Vec<UiCommand> {
+    ctx.data_mut(|d| {
+        let queue = &mut d.get_temp_mut_or_default::<Queue>(queue_id()).0;
+        let (taken, kept) = std::mem::take(queue).into_iter().partition(|c| pick(c));
+        *queue = kept;
+        taken
+    })
+}
+
+impl App {
+    /// Carry out one request from the interface.
+    pub fn apply(&mut self, command: UiCommand) {
+        match command {
+            UiCommand::Recording(c) => recording::apply(self, c),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fps(n: u32) -> UiCommand {
+        RecordingSetting::Fps(n).into()
+    }
+
+    #[test]
+    fn commands_come_back_in_the_order_sent() {
+        let ctx = egui::Context::default();
+        send(&ctx, RecordingSetting::Fps(30));
+        send(&ctx, RecordingCommand::Toggle);
+        send(&ctx, RecordingSetting::Fps(60));
+        assert_eq!(
+            take_where(&ctx, |_| true),
+            vec![fps(30), RecordingCommand::Toggle.into(), fps(60)]
+        );
+        assert_eq!(take_where(&ctx, |_| true), vec![]);
+    }
+
+    #[test]
+    fn a_take_leaves_what_it_did_not_pick() {
+        let ctx = egui::Context::default();
+        send(&ctx, RecordingSetting::Fps(30));
+        send(&ctx, RecordingCommand::Toggle);
+        send(&ctx, RecordingSetting::Fps(60));
+        let toggle = UiCommand::from(RecordingCommand::Toggle);
+        assert_eq!(take_where(&ctx, |c| *c == toggle), vec![toggle.clone()]);
+        assert_eq!(take_where(&ctx, |_| true), vec![fps(30), fps(60)]);
+    }
+}

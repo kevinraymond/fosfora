@@ -17,6 +17,7 @@
 use egui::{Context, RichText, Ui};
 
 use super::kit::{self, Status};
+use crate::commands::{self, RecordingCommand, RecordingSetting};
 use crate::gpu::types::OutputResolution;
 use crate::recording::types::{Container, VideoCodec};
 use crate::settings::AlphaOutputMode;
@@ -278,7 +279,7 @@ fn recording_block(ui: &mut Ui, r: &RecordingInfo) {
                 .min_size(egui::vec2(150.0, kit::ROW_H))
                 .selected(r.recording);
             if ui.add_enabled(can, b).clicked() {
-                kit::send(ui, "recording_toggle", true);
+                commands::send(ui.ctx(), RecordingCommand::Toggle);
             }
         },
         |ui| {
@@ -344,18 +345,18 @@ fn recording_block(ui: &mut Ui, r: &RecordingInfo) {
                     .width(220.0)
                     .selected_text(RichText::new(label(c.codec)).size(kit::LABEL_SIZE))
                     .show_ui(ui, |ui| {
-                        for (i, &codec) in VideoCodec::ALL.iter().enumerate() {
+                        for &codec in VideoCodec::ALL {
                             let b = egui::Button::new(
                                 RichText::new(label(codec)).size(kit::LABEL_SIZE),
                             )
                             .selected(codec == c.codec);
                             if ui.add_enabled(r.encoder_info.has_any(codec), b).clicked() {
-                                picked = Some(i);
+                                picked = Some(codec);
                             }
                         }
                     });
-                if let Some(i) = picked {
-                    kit::send(ui, "rec_codec_change", i as u8);
+                if let Some(codec) = picked {
+                    commands::send(ui.ctx(), RecordingSetting::Codec(codec));
                 }
                 let mut hw = c.use_hw_encoder;
                 if ui
@@ -365,12 +366,15 @@ fn recording_block(ui: &mut Ui, r: &RecordingInfo) {
                     )
                     .changed()
                 {
-                    kit::send(ui, "rec_hw_toggle", hw);
+                    commands::send(ui.ctx(), RecordingSetting::PreferHardware(hw));
                 }
             });
             kit::row(ui, "Size", |ui| {
                 if let Some(i) = resolution_pick(ui, "v2_rec_res", c.resolution) {
-                    kit::send(ui, "rec_resolution_change", i as u8);
+                    commands::send(
+                        ui.ctx(),
+                        RecordingSetting::Resolution(OutputResolution::ALL[i]),
+                    );
                 }
                 let rates = ["30 fps".to_string(), "60 fps".to_string()];
                 let at = [30u32, 60].iter().position(|f| *f == c.fps);
@@ -382,7 +386,7 @@ fn recording_block(ui: &mut Ui, r: &RecordingInfo) {
                     &rates,
                     at,
                 ) {
-                    kit::send(ui, "rec_fps_change", [30u32, 60][i]);
+                    commands::send(ui.ctx(), RecordingSetting::Fps([30u32, 60][i]));
                 }
             });
             kit::row(ui, "Quality", |ui| {
@@ -394,13 +398,13 @@ fn recording_block(ui: &mut Ui, r: &RecordingInfo) {
                     .add(egui::Slider::new(&mut q, 15..=35).show_value(false))
                     .changed()
                 {
-                    kit::send(ui, "rec_quality_change", q);
+                    commands::send(ui.ctx(), RecordingSetting::Quality(q));
                 }
                 ui.label(RichText::new("Smaller").size(12.0));
                 ui.label(RichText::new(format!("CQ {q}")).monospace().size(13.0));
             });
             kit::row(ui, "File", |ui| {
-                for (i, &cont) in Container::ALL.iter().enumerate() {
+                for &cont in Container::ALL {
                     if ui
                         .selectable_label(
                             cont == c.container,
@@ -409,7 +413,7 @@ fn recording_block(ui: &mut Ui, r: &RecordingInfo) {
                         .clicked()
                         && cont != c.container
                     {
-                        kit::send(ui, "rec_container_change", i as u8);
+                        commands::send(ui.ctx(), RecordingSetting::Container(cont));
                     }
                 }
                 ui.add_space(8.0);
@@ -428,7 +432,7 @@ fn recording_block(ui: &mut Ui, r: &RecordingInfo) {
                     )
                     .changed()
                 {
-                    kit::send(ui, "rec_audio_toggle", a);
+                    commands::send(ui.ctx(), RecordingSetting::RecordAudio(a));
                 }
                 if !r.audio_active {
                     kit::help(ui, "(no input is listening)");

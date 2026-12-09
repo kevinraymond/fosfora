@@ -2,6 +2,7 @@
 use fosfora_app::analyze;
 use fosfora_app::app;
 use fosfora_app::audio;
+use fosfora_app::commands::{self, UiCommand};
 #[cfg(feature = "depth")]
 use fosfora_app::depth;
 use fosfora_app::effect;
@@ -2130,114 +2131,11 @@ impl ApplicationHandler for FosforaApp {
                     }
                 }
 
-                // Handle recording signals from UI
-                {
-                    let rec_toggle: Option<bool> = app
-                        .egui_overlay
-                        .context()
-                        .data_mut(|d| d.remove_temp(egui::Id::new("recording_toggle")));
-                    if rec_toggle.is_some() {
-                        if app.recording.is_recording() {
-                            app.recording.stop();
-                        } else {
-                            let audio_source = if app.audio.active {
-                                Some(crate::recording::encoder::AudioSource {
-                                    ring: app.audio.recording_ring.clone(),
-                                    sample_rate: app.audio.recording_rate,
-                                })
-                            } else {
-                                None
-                            };
-                            if let Err(e) = app.recording.start(
-                                &app.gpu.device,
-                                app.gpu.format,
-                                app.render_size().0,
-                                app.render_size().1,
-                                audio_source,
-                            ) {
-                                log::error!("Failed to start recording: {e}");
-                                app.status_error = Some((
-                                    format!("Recording failed to start: {e}"),
-                                    std::time::Instant::now(),
-                                ));
-                            }
-                        }
-                    }
-
-                    let rec_codec: Option<u8> = app
-                        .egui_overlay
-                        .context()
-                        .data_mut(|d| d.remove_temp(egui::Id::new("rec_codec_change")));
-                    if let Some(idx) = rec_codec {
-                        if let Some(&codec) =
-                            crate::recording::types::VideoCodec::ALL.get(idx as usize)
-                        {
-                            app.recording.config.codec = codec;
-                            app.recording.config.save();
-                        }
-                    }
-
-                    let rec_res: Option<u8> = app
-                        .egui_overlay
-                        .context()
-                        .data_mut(|d| d.remove_temp(egui::Id::new("rec_resolution_change")));
-                    if let Some(idx) = rec_res {
-                        if let Some(&res) =
-                            crate::gpu::types::OutputResolution::ALL.get(idx as usize)
-                        {
-                            app.recording.config.resolution = res;
-                            app.recording.config.save();
-                        }
-                    }
-
-                    let rec_fps: Option<u32> = app
-                        .egui_overlay
-                        .context()
-                        .data_mut(|d| d.remove_temp(egui::Id::new("rec_fps_change")));
-                    if let Some(fps) = rec_fps {
-                        app.recording.config.fps = fps;
-                        app.recording.config.save();
-                    }
-
-                    let rec_quality: Option<u32> = app
-                        .egui_overlay
-                        .context()
-                        .data_mut(|d| d.remove_temp(egui::Id::new("rec_quality_change")));
-                    if let Some(q) = rec_quality {
-                        app.recording.config.quality = q;
-                        app.recording.config.save();
-                    }
-
-                    let rec_container: Option<u8> = app
-                        .egui_overlay
-                        .context()
-                        .data_mut(|d| d.remove_temp(egui::Id::new("rec_container_change")));
-                    if let Some(idx) = rec_container {
-                        if let Some(&cont) =
-                            crate::recording::types::Container::ALL.get(idx as usize)
-                        {
-                            app.recording.config.container = cont;
-                            app.recording.config.save();
-                        }
-                    }
-
-                    let rec_hw: Option<bool> = app
-                        .egui_overlay
-                        .context()
-                        .data_mut(|d| d.remove_temp(egui::Id::new("rec_hw_toggle")));
-                    if let Some(hw) = rec_hw {
-                        app.recording.config.use_hw_encoder = hw;
-                        app.recording.config.save();
-                    }
-
-                    let rec_audio: Option<bool> = app
-                        .egui_overlay
-                        .context()
-                        .data_mut(|d| d.remove_temp(egui::Id::new("rec_audio_toggle")));
-                    if let Some(val) = rec_audio {
-                        app.recording.config.record_audio = val;
-                        app.recording.config.save();
-                    }
+                // Recording requests from the interface.
+                for command in commands::take_where(&app.egui_overlay.context(), |c| {
+                    matches!(c, UiCommand::Recording(_))
+                }) {
+                    app.apply(command);
                 }
 
                 // Handle effect loading from UI → loads on active layer
