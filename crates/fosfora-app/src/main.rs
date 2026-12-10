@@ -1326,185 +1326,13 @@ impl ApplicationHandler for FosforaApp {
                     event_loop.exit();
                 }
 
-                // Handle shader editor signals
-                let open_editor: Option<bool> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("open_shader_editor")));
-                if open_editor.is_some() {
-                    // Resolve active layer's shader path
-                    if let Some(idx) = app.layer_stack.active().and_then(|l| l.effect_index()) {
-                        if let Some(effect) = app.effect_loader.effects.get(idx).cloned() {
-                            let passes = effect.normalized_passes();
-                            if let Some(pass) = passes.first() {
-                                let path = app.effect_loader.resolve_shader_path(&pass.shader);
-                                if let Ok(content) = std::fs::read_to_string(&path) {
-                                    app.shader_editor.open_file(&effect.name, path, content);
-                                    // Load paired .pfx file for tab switching
-                                    if let Some(ref pfx_path) = effect.source_path {
-                                        if let Ok(pfx_content) = std::fs::read_to_string(pfx_path) {
-                                            app.shader_editor
-                                                .load_paired_pfx(pfx_path.clone(), pfx_content);
-                                        }
-                                    }
-                                } else {
-                                    log::error!("Could not read shader: {}", path.display());
-                                }
-                            }
-                        }
-                    }
-                }
-
-                let save_editor: Option<bool> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("shader_editor_save")));
-                if save_editor.is_some() {
-                    // Save the active tab
-                    if let Some(ref path) = app.shader_editor.file_path {
-                        match std::fs::write(path, &app.shader_editor.code) {
-                            Ok(()) => {
-                                app.shader_editor.disk_content = app.shader_editor.code.clone();
-                                log::info!("Saved shader: {}", path.display());
-                            }
-                            Err(e) => {
-                                log::error!("Failed to save shader: {e}");
-                                app.status_error =
-                                    Some((format!("Save failed: {e}"), std::time::Instant::now()));
-                            }
-                        }
-                    }
-                    // Also save the paired tab if it has unsaved changes
-                    if app.shader_editor.paired_is_dirty() {
-                        if let Some(ref paired_path) = app.shader_editor.paired_path {
-                            match std::fs::write(paired_path, &app.shader_editor.paired_content) {
-                                Ok(()) => {
-                                    app.shader_editor.paired_disk_content =
-                                        app.shader_editor.paired_content.clone();
-                                    log::info!("Saved paired file: {}", paired_path.display());
-                                }
-                                Err(e) => {
-                                    log::error!("Failed to save paired file: {e}");
-                                    app.status_error = Some((
-                                        format!("Save failed: {e}"),
-                                        std::time::Instant::now(),
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Handle shader error dismiss from status bar
-                let dismiss_error: Option<bool> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("dismiss_shader_error")));
-                if dismiss_error.is_some() {
-                    if let Some(layer) = app.layer_stack.active_mut() {
-                        if let Some(e) = layer.as_effect_mut() {
-                            e.shader_error = None;
-                        }
-                    }
-                    app.shader_editor.compile_error = None;
-                }
-
-                let new_prompt: Option<bool> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("new_effect_prompt")));
-                if new_prompt.is_some() {
-                    app.shader_editor.new_effect_prompt = true;
-                }
-
-                // Handle "Copy Shader" prompt for built-in effects
-                let copy_prompt: Option<bool> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("copy_builtin_prompt")));
-                if copy_prompt.is_some() {
-                    app.shader_editor.new_effect_prompt = true;
-                    app.shader_editor.copy_builtin_mode = true;
-                }
-
-                // Handle copy built-in effect creation
-                let copy_effect: Option<String> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("create_copy_effect")));
-                if let Some(name) = copy_effect {
-                    if let Err(e) = app.copy_builtin_effect(&name) {
-                        log::error!("Failed to copy effect: {e}");
-                        app.status_error =
-                            Some((format!("Copy failed: {e}"), std::time::Instant::now()));
-                    }
-                }
-
-                // Handle delete effect signal
-                let delete_effect: Option<usize> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("delete_effect")));
-                if let Some(idx) = delete_effect {
-                    match app.effect_loader.delete_effect(idx) {
-                        Ok(name) => {
-                            log::info!("Deleted effect: {name}");
-                            // A deleted effect can't stay pinned
-                            if let Some(pos) = app
-                                .settings
-                                .favorite_effects
-                                .iter()
-                                .position(|f| *f == name)
-                            {
-                                app.settings.favorite_effects.remove(pos);
-                                app.settings.save();
-                            }
-                            // Close shader editor if it was editing the deleted effect
-                            if app.shader_editor.open {
-                                app.shader_editor.open = false;
-                            }
-                            // Fix up current_effect after rescan
-                            // The active layer's effect_index refers to the old list,
-                            // so just clear it — the effect stays rendered but is gone from panel
-                            app.effect_loader.current_effect = None;
-                        }
-                        Err(e) => {
-                            log::error!("Failed to delete effect: {e}");
-                            app.status_error =
-                                Some((format!("Delete failed: {e}"), std::time::Instant::now()));
-                        }
-                    }
-                }
-
-                // Handle favorite star toggle from the effect browser
-                let toggle_fav: Option<String> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("toggle_favorite_effect")));
-                if let Some(name) = toggle_fav {
-                    if let Some(pos) = app
-                        .settings
-                        .favorite_effects
-                        .iter()
-                        .position(|f| *f == name)
-                    {
-                        app.settings.favorite_effects.remove(pos);
-                    } else {
-                        app.settings.favorite_effects.push(name);
-                    }
-                    app.settings.save();
-                }
-
-                let create_effect: Option<String> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("create_new_effect")));
-                if let Some(name) = create_effect {
-                    if let Err(e) = app.create_new_effect(&name) {
-                        log::error!("Failed to create effect: {e}");
-                        app.status_error =
-                            Some((format!("Create failed: {e}"), std::time::Instant::now()));
-                    }
+                // Effect and shader editor requests. A load waits for its
+                // place after the recording requests.
+                for command in commands::take_where(
+                    &app.egui_overlay.context(),
+                    |c| matches!(c, UiCommand::Effect(e) if !matches!(e, commands::EffectCommand::Load(_))),
+                ) {
+                    app.apply(command);
                 }
 
                 // Handle theme change from settings panel
@@ -1696,17 +1524,11 @@ impl ApplicationHandler for FosforaApp {
                     app.apply(command);
                 }
 
-                // Handle effect loading from UI → loads on active layer
-                let pending: Option<usize> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("pending_effect")));
-                if let Some(idx) = pending.or(app.egui_overlay.pending_effect_load.take()) {
-                    let active_locked = app.layer_stack.active().map_or(false, |l| l.locked);
-                    if !active_locked {
-                        app.load_effect(idx);
-                        app.preset_store.mark_dirty();
-                    }
+                // An effect loads onto the selected layer.
+                for command in commands::take_where(&app.egui_overlay.context(), |c| {
+                    matches!(c, UiCommand::Effect(_))
+                }) {
+                    app.apply(command);
                 }
 
                 // A catalog effect dropped on the stack, or added from its

@@ -11,6 +11,7 @@
 use crate::ui::theme::tokens::SMALL_SIZE;
 use egui::{Color32, RichText, Sense, Stroke, TextureId, Ui, Vec2};
 
+use crate::commands::{self, EffectCommand};
 use crate::effect::format::{EffectType, PfxEffect};
 use crate::effect::loader::EffectLoader;
 use crate::ui::catalog_thumbs::CatalogThumbs;
@@ -495,7 +496,7 @@ fn drag_ghost(ctx: &egui::Context, pic: Option<TextureId>, e: &PfxEffect) {
 }
 
 fn toggle_favorite(ctx: &egui::Context, name: &str) {
-    ctx.data_mut(|d| d.insert_temp(egui::Id::new("toggle_favorite_effect"), name.to_string()));
+    commands::send(ctx, EffectCommand::ToggleFavorite(name.to_string()));
 }
 
 fn load_into_selected(ctx: &egui::Context, index: usize, target: &Target) {
@@ -504,7 +505,7 @@ fn load_into_selected(ctx: &egui::Context, index: usize, target: &Target) {
     }
     // The inspector follows: loading an effect is about a layer.
     super::stack_panel::show_layer_in_inspector(ctx);
-    ctx.data_mut(|d| d.insert_temp(egui::Id::new("pending_effect"), index));
+    commands::send(ctx, EffectCommand::Load(index));
 }
 
 fn tile_menu(ui: &mut Ui, index: usize, e: &PfxEffect, is_fav: bool, target: &Target) {
@@ -557,10 +558,8 @@ fn tile_menu(ui: &mut Ui, index: usize, e: &PfxEffect, is_fav: bool, target: &Ta
         };
         if ui.button(label).clicked() {
             if armed {
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(egui::Id::new("delete_effect"), index);
-                    d.remove_temp::<usize>(armed_id);
-                });
+                commands::send(ui.ctx(), EffectCommand::Delete(index));
+                ui.ctx().data_mut(|d| d.remove_temp::<usize>(armed_id));
                 ui.close();
             } else {
                 ui.ctx().data_mut(|d| d.insert_temp(armed_id, index));
@@ -583,8 +582,7 @@ fn footer(ui: &mut Ui, loader: &EffectLoader, target: &Target) {
                 .on_hover_text("Start a new effect from the template")
                 .clicked()
             {
-                ui.ctx()
-                    .data_mut(|d| d.insert_temp(egui::Id::new("new_effect_prompt"), true));
+                commands::send(ui.ctx(), EffectCommand::PromptNew);
             }
             if let Some(e) = current.filter(|e| !e.hidden) {
                 if ui
@@ -592,8 +590,7 @@ fn footer(ui: &mut Ui, loader: &EffectLoader, target: &Target) {
                     .on_hover_text("A copy you can edit, starting from the selected layer's effect")
                     .clicked()
                 {
-                    ui.ctx()
-                        .data_mut(|d| d.insert_temp(egui::Id::new("copy_builtin_prompt"), true));
+                    commands::send(ui.ctx(), EffectCommand::PromptCopy);
                 }
                 if !EffectLoader::is_builtin(e)
                     && ui
@@ -601,8 +598,7 @@ fn footer(ui: &mut Ui, loader: &EffectLoader, target: &Target) {
                         .on_hover_text("Open its shader in the editor")
                         .clicked()
                 {
-                    ui.ctx()
-                        .data_mut(|d| d.insert_temp(egui::Id::new("open_shader_editor"), true));
+                    commands::send(ui.ctx(), EffectCommand::OpenEditor);
                 }
             }
         })

@@ -36,7 +36,7 @@ use egui::{Align2, Area, Context, Id, Order, Pos2, Rect, RichText, Sense, Ui, Ve
 use super::theme::colors::theme_colors;
 use super::theme::tokens::{BODY_SIZE, SMALL_SIZE};
 use crate::commands::{
-    self, LayerCommand, MediaCommand, PresetCommand, SettingsCommand, UiCommand,
+    self, EffectCommand, LayerCommand, MediaCommand, PresetCommand, SettingsCommand, UiCommand,
 };
 
 /// A part of the interface a tour can point at.
@@ -661,10 +661,12 @@ pub fn gate(ctx: &Context) {
 
 /// The commands [`gate`] drops.
 fn leaves_the_view(command: &UiCommand) -> bool {
+    use EffectCommand as E;
     use LayerCommand as L;
     matches!(
         command,
         UiCommand::Preset(PresetCommand::Load(_))
+            | UiCommand::Effect(E::PromptNew | E::PromptCopy | E::OpenEditor)
             | UiCommand::Layer(
                 L::Add | L::Remove(_) | L::ClearAll | L::OpenTramaOnMaster | L::OpenTramaOnLayer(_)
             )
@@ -673,13 +675,7 @@ fn leaves_the_view(command: &UiCommand) -> bool {
 }
 
 /// The requests [`gate`] drops, by the type each is sent as.
-const LEAVING_BOOL: [&str; 5] = [
-    "open_binding_matrix",
-    "new_effect_prompt",
-    "copy_builtin_prompt",
-    "open_shader_editor",
-    "request_hide_overlay",
-];
+const LEAVING_BOOL: [&str; 2] = ["open_binding_matrix", "request_hide_overlay"];
 /// A control's Bind: (layer, control name).
 const LEAVING_PARAM: &str = "bind_param";
 
@@ -1365,10 +1361,12 @@ mod tests {
         h.settle(3);
         h.ctx.data_mut(|d| {
             d.insert_temp(Id::new("open_binding_matrix"), true);
-            d.insert_temp(Id::new("open_shader_editor"), true);
             d.insert_temp(Id::new("bind_param"), (1usize, "trail_decay".to_string()));
         });
         commands::send(&h.ctx, PresetCommand::Load(1));
+        commands::send(&h.ctx, EffectCommand::OpenEditor);
+        commands::send(&h.ctx, EffectCommand::PromptNew);
+        commands::send(&h.ctx, EffectCommand::PromptCopy);
         commands::send(&h.ctx, LayerCommand::OpenTramaOnLayer(0));
         commands::send(&h.ctx, MediaCommand::AddLayer);
         commands::send(&h.ctx, MediaCommand::AddWebcamLayer);

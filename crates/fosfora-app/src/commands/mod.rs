@@ -10,6 +10,7 @@
 //! [`take_where`] at the place it used to read that area's keys, which keeps
 //! the order of work within a frame.
 
+mod effect;
 mod layer;
 #[cfg(feature = "link")]
 mod link;
@@ -22,6 +23,7 @@ mod recording;
 mod scene;
 mod settings;
 
+pub use effect::EffectCommand;
 pub use layer::LayerCommand;
 #[cfg(feature = "link")]
 pub use link::LinkCommand;
@@ -39,6 +41,7 @@ use crate::app::App;
 /// One request from the interface.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiCommand {
+    Effect(EffectCommand),
     Layer(LayerCommand),
     #[cfg(feature = "link")]
     Link(LinkCommand),
@@ -95,6 +98,7 @@ impl App {
     /// Carry out one request from the interface.
     pub fn apply(&mut self, command: UiCommand) {
         match command {
+            UiCommand::Effect(c) => effect::apply(self, c),
             UiCommand::Layer(c) => layer::apply(self, c),
             #[cfg(feature = "link")]
             UiCommand::Link(c) => link::apply(self, c),
