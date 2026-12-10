@@ -46,6 +46,46 @@ struct FosforaApp {
     device_lost: bool,
 }
 
+/// Carry out a request that needs the event loop or the windows.
+fn apply_window_command(
+    app: &mut App,
+    event_loop: &ActiveEventLoop,
+    command: commands::WindowCommand,
+) {
+    use commands::WindowCommand as W;
+    match command {
+        W::Quit => {
+            app.gpu.save_pipeline_cache();
+            // A global binding edit still inside its 1 s debounce would be
+            // lost.
+            app.binding_bus.flush();
+            event_loop.exit();
+        }
+        W::HideInterface => app.egui_overlay.toggle_visible(),
+        // The window can only be made where the event loop is. A failure
+        // goes on the status bar, not only in the log: the button visibly
+        // did nothing otherwise.
+        W::OpenOutput(index) => {
+            app.close_output_window();
+            match fosfora_app::output_window::OutputWindow::open(event_loop, &app.gpu, index) {
+                Ok(ow) => {
+                    app.settings.output_display = Some(ow.display_name.clone());
+                    app.settings.save();
+                    app.output_window = Some(ow);
+                    // The render takes the output's size and shape (GH #292).
+                    app.sync_render_size();
+                }
+                Err(e) => {
+                    let msg = format!("Output window: {e}");
+                    log::error!("{msg}");
+                    app.status_error = Some((msg, std::time::Instant::now()));
+                }
+            }
+        }
+        W::CloseOutput => app.close_output_window(),
+    }
+}
+
 impl FosforaApp {
     fn new() -> Self {
         Self {
@@ -1284,9 +1324,7 @@ impl ApplicationHandler for FosforaApp {
                                         )
                                         .clicked()
                                     {
-                                        ui.ctx().data_mut(|d| {
-                                            d.insert_temp(egui::Id::new("confirm_quit"), true);
-                                        });
+                                        commands::send(ui.ctx(), commands::WindowCommand::Quit);
                                     }
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
@@ -1309,19 +1347,6 @@ impl ApplicationHandler for FosforaApp {
                 }
                 app.egui_overlay.end_frame(&app.window);
 
-                // Handle quit confirmation
-                let confirm_quit: Option<bool> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("confirm_quit")));
-                if confirm_quit.is_some() {
-                    app.gpu.save_pipeline_cache();
-                    // Flush any global binding edit still inside the 1s debounce
-                    // window so it isn't lost on quit.
-                    app.binding_bus.flush();
-                    event_loop.exit();
-                }
-
                 // Effect and shader editor requests. A load waits for its
                 // place after the recording requests.
                 for command in commands::take_where(
@@ -1331,74 +1356,22 @@ impl ApplicationHandler for FosforaApp {
                     app.apply(command);
                 }
 
-                // Handle theme change from settings panel
-                // Themes (#3125): pick one, reread the themes folder, or save
-                // the one in use as a new file to edit.
-                {
-                    use crate::ui::panels::appearance_panel::ThemeIntent;
-                    use crate::ui::theme::custom;
-                    let intent: Option<ThemeIntent> = app.egui_overlay.context().data_mut(|d| {
-                        let id = egui::Id::new(ThemeIntent::ID);
-                        let v = d.get_temp(id);
-                        d.remove::<ThemeIntent>(id);
-                        v
-                    });
-                    let mut pick = None;
-                    let relisted =
-                        matches!(intent, Some(ThemeIntent::Reload | ThemeIntent::SaveCopy));
-                    match intent {
-                        Some(ThemeIntent::Use(theme)) => pick = Some(theme),
-                        Some(ThemeIntent::Reload) => {
-                            app.custom_themes = custom::load_dir(&custom::themes_dir());
-                            pick = Some(app.settings.theme.clone());
-                        }
-                        Some(ThemeIntent::SaveCopy) => {
-                            let name = format!(
-                                "{} copy",
-                                app.settings.theme.display_name(&app.custom_themes)
-                            );
-                            match custom::write_new(
-                                &custom::themes_dir(),
-                                &name,
-                                &app.egui_overlay.palette,
-                            ) {
-                                Ok(path) => {
-                                    log::info!("theme saved to {}", path.display());
-                                    app.custom_themes = custom::load_dir(&custom::themes_dir());
-                                    pick = path
-                                        .file_stem()
-                                        .and_then(|s| s.to_str())
-                                        .map(|s| crate::ui::theme::ThemeMode::Custom(s.into()));
-                                }
-                                Err(e) => {
-                                    app.status_error = Some((
-                                        format!("Could not save the theme: {e}"),
-                                        std::time::Instant::now(),
-                                    ));
-                                }
-                            }
-                        }
-                        Some(ThemeIntent::OpenFolder) => {
-                            if let Err(e) = custom::reveal(&custom::themes_dir()) {
-                                app.status_error = Some((
-                                    format!("Could not open the themes folder: {e}"),
-                                    std::time::Instant::now(),
-                                ));
-                            }
-                        }
-                        None => {}
-                    }
-                    if relisted {
-                        custom::publish(&app.egui_overlay.context(), &app.custom_themes);
-                    }
-                    if let Some(theme) = pick {
-                        app.egui_overlay
-                            .set_palette(theme.palette(&app.custom_themes));
-                        if theme != app.settings.theme {
-                            app.settings.theme = theme;
-                            app.settings.save();
-                        }
-                    }
+                // Theme and interface scale requests. With no scale asked
+                // for, the saved scale follows egui's zoom (Ctrl +/−).
+                let appearance = commands::take_where(&app.egui_overlay.context(), |c| {
+                    matches!(c, UiCommand::Appearance(_))
+                });
+                let scaled = appearance.iter().any(|c| {
+                    matches!(
+                        c,
+                        UiCommand::Appearance(commands::AppearanceCommand::Scale(_))
+                    )
+                });
+                for command in appearance {
+                    app.apply(command);
+                }
+                if !scaled {
+                    app.sync_interface_scale(None);
                 }
 
                 // Settings requests from the interface.
@@ -1408,46 +1381,15 @@ impl ApplicationHandler for FosforaApp {
                     app.apply(command);
                 }
 
-                // "Full output" in the shell's top bar hides the interface, the
-                // same thing F does.
-                let hide_overlay: Option<bool> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("request_hide_overlay")));
-                if hide_overlay == Some(true) {
-                    app.egui_overlay.toggle_visible();
-                }
-
-                // Second output window (#3122). The picker in Setup names a
-                // display; the window can only be created from here, where the
-                // event loop is. A failure is said on the status bar rather
-                // than only in the log — the button visibly did nothing
-                // otherwise.
-                let open_output = crate::ui::panels::output_window_panel::take_open_request(
-                    &app.egui_overlay.context(),
-                );
-                if let Some(index) = open_output {
-                    app.close_output_window();
-                    match crate::output_window::OutputWindow::open(event_loop, &app.gpu, index) {
-                        Ok(ow) => {
-                            app.settings.output_display = Some(ow.display_name.clone());
-                            app.settings.save();
-                            app.output_window = Some(ow);
-                            // The render takes the output's size and shape
-                            // (GH #292).
-                            app.sync_render_size();
-                        }
-                        Err(e) => {
-                            let msg = format!("Output window: {e}");
-                            log::error!("{msg}");
-                            app.status_error = Some((msg, std::time::Instant::now()));
-                        }
+                // What needs the event loop or the windows: quitting, hiding
+                // the interface ("Full output", the same thing F does) and
+                // the second output window (#3122).
+                for command in commands::take_where(&app.egui_overlay.context(), |c| {
+                    matches!(c, UiCommand::Window(_))
+                }) {
+                    if let UiCommand::Window(command) = command {
+                        apply_window_command(app, event_loop, command);
                     }
-                }
-                if crate::ui::panels::output_window_panel::take_close_request(
-                    &app.egui_overlay.context(),
-                ) {
-                    app.close_output_window();
                 }
 
                 // The display list behind that picker. Refreshed on a slow
@@ -1456,35 +1398,6 @@ impl ApplicationHandler for FosforaApp {
                 // the displays changed.
                 if app.displays.is_empty() || app.frame_count % 120 == 0 {
                     app.displays = crate::output_window::displays(event_loop);
-                }
-
-                // Interface scale (#3125). The slider hands over a value it has
-                // let go of; Ctrl +/− change egui's zoom directly, so follow that
-                // too, clamped to the slider's range, and save whichever moved.
-                // (A new zoom lands at the next pass: a keyboard step shows up
-                // here one frame later, which is harmless.)
-                {
-                    use crate::ui::panels::appearance_panel::{SET_UI_SCALE, clamp_scale};
-                    let ctx = app.egui_overlay.context();
-                    let asked: Option<f32> =
-                        ctx.data_mut(|d| d.remove_temp(egui::Id::new(SET_UI_SCALE)));
-                    let zoom = ctx.zoom_factor();
-                    let want = clamp_scale(asked.unwrap_or(zoom));
-                    #[expect(
-                        clippy::float_cmp,
-                        reason = "change detection: any edit, however small, is stored"
-                    )]
-                    if want != zoom {
-                        ctx.set_zoom_factor(want);
-                    }
-                    #[expect(
-                        clippy::float_cmp,
-                        reason = "change detection: any edit, however small, is stored"
-                    )]
-                    if want != app.settings.ui_scale {
-                        app.settings.ui_scale = want;
-                        app.settings.save();
-                    }
                 }
 
                 #[cfg(feature = "webcam")]
@@ -1525,28 +1438,6 @@ impl ApplicationHandler for FosforaApp {
                     matches!(c, UiCommand::Effect(_))
                 }) {
                     app.apply(command);
-                }
-
-                // A catalog effect dropped on the stack, or added from its
-                // menu (#3124). By name: the list may have been rescanned.
-                let catalog_drop: Option<(String, crate::ui::panels::catalog_panel::CatalogDrop)> =
-                    app.egui_overlay.context().data_mut(|d| {
-                        let id = egui::Id::new(crate::ui::panels::catalog_panel::DROP_INTENT);
-                        let v = d.get_temp(id);
-                        d.remove::<(String, crate::ui::panels::catalog_panel::CatalogDrop)>(id);
-                        v
-                    });
-                if let Some((name, at)) = catalog_drop {
-                    let idx = app
-                        .effect_loader
-                        .effects
-                        .iter()
-                        .position(|e| e.name == name);
-                    if let Some(idx) = idx {
-                        if app.place_effect(idx, at) {
-                            app.preset_store.mark_dirty();
-                        }
-                    }
                 }
 
                 // Preset requests from the interface.

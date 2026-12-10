@@ -5,11 +5,15 @@ use std::time::Instant;
 
 use super::UiCommand;
 use crate::app::App;
+use crate::ui::panels::catalog_panel::CatalogDrop;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum EffectCommand {
     /// Load an effect onto the selected layer, by its place in the catalog.
     Load(usize),
+    /// Put an effect on the stack, by name: the catalog may have been
+    /// rescanned since it was sent (#3124).
+    Place { name: String, at: CatalogDrop },
     /// Pin an effect by name, or unpin it when it is pinned.
     ToggleFavorite(String),
     /// Remove an effect's files from disk, by its place in the catalog.
@@ -39,6 +43,16 @@ impl From<EffectCommand> for UiCommand {
 pub(super) fn apply(app: &mut App, command: EffectCommand) {
     match command {
         EffectCommand::Load(index) => load(app, index),
+        EffectCommand::Place { name, at } => {
+            let index = app
+                .effect_loader
+                .effects
+                .iter()
+                .position(|e| e.name == name);
+            if index.is_some_and(|index| app.place_effect(index, at)) {
+                app.preset_store.mark_dirty();
+            }
+        }
         EffectCommand::ToggleFavorite(name) => {
             toggle_favorite(&mut app.settings.favorite_effects, name);
             app.settings.save();

@@ -70,12 +70,21 @@ pub struct EffectDrag {
     pub name: String,
 }
 
-/// The intent key for [`CatalogDrop`]; its value is `(effect name, where)`.
-pub const DROP_INTENT: &str = "catalog_drop";
+/// Take the last drop sent, as the app would. For tests and the harness.
+#[cfg(test)]
+pub(crate) fn take_drop(ctx: &egui::Context) -> Option<(String, CatalogDrop)> {
+    let placed = commands::take_where(ctx, |c| {
+        matches!(c, commands::UiCommand::Effect(EffectCommand::Place { .. }))
+    });
+    match placed.into_iter().last() {
+        Some(commands::UiCommand::Effect(EffectCommand::Place { name, at })) => Some((name, at)),
+        _ => None,
+    }
+}
 
-/// Send the intent that puts `name` on the stack at `at`.
+/// Ask the app to put `name` on the stack at `at`.
 pub fn send_drop(ctx: &egui::Context, name: String, at: CatalogDrop) {
-    ctx.data_mut(|d| d.insert_temp(egui::Id::new(DROP_INTENT), (name, at)));
+    commands::send(ctx, EffectCommand::Place { name, at });
 }
 
 /// Picture size in the grid, in points. 16:9, like the output.
@@ -817,12 +826,7 @@ mod tests {
             }
             self.frame(vec![Event::PointerMoved(to)]);
             self.frame(vec![press(to, false)]);
-            self.ctx.data_mut(|d| {
-                let id = egui::Id::new(DROP_INTENT);
-                let v = d.get_temp(id);
-                d.remove::<(String, CatalogDrop)>(id);
-                v
-            })
+            take_drop(&self.ctx)
         }
     }
 

@@ -352,13 +352,8 @@ impl ShellHarness {
             crate::ui::tour::draw(ctx);
             // As main.rs does after the frame, in its order: a catalog drop,
             // the selection, then the selected layer's blend mode.
-            use crate::ui::panels::catalog_panel::{CatalogDrop, DROP_INTENT};
-            let drop = ctx.data_mut(|d| {
-                let id = egui::Id::new(DROP_INTENT);
-                let v = d.get_temp::<(String, CatalogDrop)>(id);
-                d.remove::<(String, CatalogDrop)>(id);
-                v
-            });
+            use crate::ui::panels::catalog_panel::{CatalogDrop, take_drop};
+            let drop = take_drop(ctx);
             if let Some((name, CatalogDrop::Replace(i))) = drop
                 && let Some(fx) = self.loader.effects.iter().position(|e| e.name == name)
                 && self.layers.get(i).is_some_and(|l| !l.locked)

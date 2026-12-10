@@ -10,6 +10,7 @@
 //! [`take_where`] at the place it used to read that area's keys, which keeps
 //! the order of work within a frame.
 
+mod appearance;
 mod effect;
 mod layer;
 #[cfg(feature = "link")]
@@ -24,7 +25,9 @@ mod recording;
 mod scene;
 mod settings;
 mod sim;
+mod window;
 
+pub use appearance::AppearanceCommand;
 pub use effect::EffectCommand;
 pub use layer::LayerCommand;
 #[cfg(feature = "link")]
@@ -39,12 +42,14 @@ pub use recording::{RecordingCommand, RecordingSetting};
 pub use scene::{SceneCommand, TimelineEdit};
 pub use settings::SettingsCommand;
 pub use sim::SimCommand;
+pub use window::WindowCommand;
 
 use crate::app::App;
 
 /// One request from the interface.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiCommand {
+    Appearance(AppearanceCommand),
     Effect(EffectCommand),
     Layer(LayerCommand),
     #[cfg(feature = "link")]
@@ -59,6 +64,7 @@ pub enum UiCommand {
     Scene(SceneCommand),
     Settings(SettingsCommand),
     Sim(SimCommand),
+    Window(WindowCommand),
 }
 
 /// The commands sent since the last take, oldest first.
@@ -104,6 +110,7 @@ impl App {
     /// Carry out one request from the interface.
     pub fn apply(&mut self, command: UiCommand) {
         match command {
+            UiCommand::Appearance(c) => appearance::apply(self, c),
             UiCommand::Effect(c) => effect::apply(self, c),
             UiCommand::Layer(c) => layer::apply(self, c),
             #[cfg(feature = "link")]
@@ -118,6 +125,9 @@ impl App {
             UiCommand::Scene(c) => scene::apply(self, c),
             UiCommand::Settings(c) => settings::apply(self, c),
             UiCommand::Sim(c) => sim::apply(self, c),
+            UiCommand::Window(c) => {
+                log::warn!("{c:?} reached App::apply; the frontend takes window commands");
+            }
         }
     }
 }

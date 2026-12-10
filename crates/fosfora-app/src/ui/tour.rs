@@ -37,6 +37,7 @@ use super::theme::colors::theme_colors;
 use super::theme::tokens::{BODY_SIZE, SMALL_SIZE};
 use crate::commands::{
     self, EffectCommand, LayerCommand, MediaCommand, PresetCommand, SettingsCommand, UiCommand,
+    WindowCommand,
 };
 
 /// A part of the interface a tour can point at.
@@ -671,11 +672,12 @@ fn leaves_the_view(command: &UiCommand) -> bool {
                 L::Add | L::Remove(_) | L::ClearAll | L::OpenTramaOnMaster | L::OpenTramaOnLayer(_)
             )
             | UiCommand::Media(MediaCommand::AddLayer | MediaCommand::AddWebcamLayer)
+            | UiCommand::Window(WindowCommand::HideInterface)
     )
 }
 
 /// The requests [`gate`] drops, by the type each is sent as.
-const LEAVING_BOOL: [&str; 2] = ["open_binding_matrix", "request_hide_overlay"];
+const LEAVING_BOOL: [&str; 1] = ["open_binding_matrix"];
 /// A control's Bind: (layer, control name).
 const LEAVING_PARAM: &str = "bind_param";
 
@@ -1365,6 +1367,7 @@ mod tests {
         });
         commands::send(&h.ctx, PresetCommand::Load(1));
         commands::send(&h.ctx, EffectCommand::OpenEditor);
+        commands::send(&h.ctx, WindowCommand::HideInterface);
         commands::send(&h.ctx, EffectCommand::PromptNew);
         commands::send(&h.ctx, EffectCommand::PromptCopy);
         commands::send(&h.ctx, LayerCommand::OpenTramaOnLayer(0));

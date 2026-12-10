@@ -208,9 +208,10 @@ pub fn draw_shell(ctx: &Context, visible: bool, s: &mut ShellState<'_>) {
                         .on_hover_text("Hide the interface — Esc or D brings it back")
                         .clicked()
                     {
-                        ui.ctx().data_mut(|d| {
-                            d.insert_temp(egui::Id::new("request_hide_overlay"), true);
-                        });
+                        crate::commands::send(
+                            ui.ctx(),
+                            crate::commands::WindowCommand::HideInterface,
+                        );
                     }
                     let bpm = s.uniforms.bpm * 300.0;
                     if bpm > 1.0 {
