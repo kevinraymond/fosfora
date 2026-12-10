@@ -280,6 +280,9 @@ pub struct App {
     webcam_access_pending: Option<(crossbeam_channel::Receiver<bool>, String)>,
     /// The file dialog for a new media layer, while it is open.
     pub(crate) media_dialog: Option<crossbeam_channel::Receiver<std::path::PathBuf>>,
+    /// The surface size a reconfigure was already tried at, while the
+    /// surface stays suboptimal. See [`suboptimal_fix`].
+    suboptimal_tried: Option<(u32, u32)>,
     /// The obstacle picture or model dialog, while it is open.
     pub(crate) obstacle_dialog: Option<crossbeam_channel::Receiver<std::path::PathBuf>>,
     // Particle source loader (background image/video decode)
@@ -298,6 +301,34 @@ pub struct App {
     // GPU profiler (feature-gated)
     #[cfg(feature = "profiling")]
     pub gpu_profiler: crate::gpu::profiler::Profiler,
+}
+
+/// What to do about a surface the driver calls suboptimal.
+#[derive(Debug, PartialEq)]
+enum SurfaceFix {
+    /// The surface is not the window's size: resize everything to it.
+    Resize(u32, u32),
+    /// The sizes agree: configure the surface again as it is.
+    Reconfigure,
+    /// That was tried at this size and the driver still says suboptimal.
+    /// Configuring again every frame would rebuild the swapchain every
+    /// frame, so leave it until the size changes or a frame comes back
+    /// clean.
+    Leave,
+}
+
+fn suboptimal_fix(
+    window: (u32, u32),
+    configured: (u32, u32),
+    tried: Option<(u32, u32)>,
+) -> SurfaceFix {
+    if window != configured && window.0 > 0 && window.1 > 0 {
+        SurfaceFix::Resize(window.0, window.1)
+    } else if tried == Some(configured) {
+        SurfaceFix::Leave
+    } else {
+        SurfaceFix::Reconfigure
+    }
 }
 
 impl App {
@@ -733,6 +764,7 @@ impl App {
             webcam_access_pending: None,
             media_dialog: None,
             obstacle_dialog: None,
+            suboptimal_tried: None,
             particle_source_loader: crate::gpu::particle::ParticleSourceLoader::new(),
             splat_loader: crate::gpu::particle::SplatSceneLoader::new(),
             splat_demo_download: None,
@@ -770,6 +802,46 @@ impl App {
         self.egui_overlay
             .resize(width, height, self.window.scale_factor() as f32);
         self.sync_render_size();
+    }
+
+    /// Act on the flag the frame just presented carried. The frame was
+    /// used as it was, and the surface is put right for the next one, as
+    /// egui-wgpu's painter does.
+    fn fix_suboptimal_surface(&mut self, suboptimal: bool) {
+        if !suboptimal {
+            self.suboptimal_tried = None;
+            return;
+        }
+        let window = self.window.inner_size();
+        let configured = (
+            self.gpu.surface_config.width,
+            self.gpu.surface_config.height,
+        );
+        match suboptimal_fix(
+            (window.width, window.height),
+            configured,
+            self.suboptimal_tried,
+        ) {
+            SurfaceFix::Resize(width, height) => {
+                log::info!(
+                    "Surface suboptimal at {}×{}: resizing to the window's {width}×{height}",
+                    configured.0,
+                    configured.1
+                );
+                self.suboptimal_tried = None;
+                self.resize(width, height);
+            }
+            SurfaceFix::Reconfigure => {
+                log::info!(
+                    "Surface suboptimal at {}×{}: configuring it again",
+                    configured.0,
+                    configured.1
+                );
+                self.suboptimal_tried = Some(configured);
+                self.gpu.resize(configured.0, configured.1);
+            }
+            SurfaceFix::Leave => {}
+        }
     }
 
     /// The size the render is built at; see the field.
@@ -4451,6 +4523,7 @@ impl App {
             .flashes_per_second(self.reduce_motion);
 
         let output = self.gpu.surface.get_current_texture()?;
+        let suboptimal = output.suboptimal;
         let surface_view = output
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -4770,6 +4843,7 @@ impl App {
         if let Some((frame, _)) = output_frame {
             frame.present();
         }
+        self.fix_suboptimal_surface(suboptimal);
 
         Ok(())
     }
@@ -4991,6 +5065,29 @@ pub struct MediaLoad {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A suboptimal surface is resized to the window when they differ,
+    // configured again once when they agree, and then left alone: the
+    // driver may go on saying suboptimal, and configuring every frame would
+    // rebuild the swapchain every frame.
+    #[test]
+    fn a_suboptimal_surface_is_fixed_once_per_size() {
+        let hd = (1920, 1080);
+        let uhd = (3840, 2160);
+        assert_eq!(
+            suboptimal_fix(uhd, hd, None),
+            SurfaceFix::Resize(3840, 2160)
+        );
+        assert_eq!(
+            suboptimal_fix(uhd, hd, Some(hd)),
+            SurfaceFix::Resize(3840, 2160)
+        );
+        assert_eq!(suboptimal_fix(uhd, uhd, None), SurfaceFix::Reconfigure);
+        assert_eq!(suboptimal_fix(uhd, uhd, Some(hd)), SurfaceFix::Reconfigure);
+        assert_eq!(suboptimal_fix(uhd, uhd, Some(uhd)), SurfaceFix::Leave);
+        // A minimized window has no size to resize to.
+        assert_eq!(suboptimal_fix((0, 0), hd, None), SurfaceFix::Reconfigure);
+    }
 
     /// A saved camera index that names no camera (one was unplugged, or a
     /// virtual camera quit) made every "+ Webcam" fail.
