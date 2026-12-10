@@ -17,7 +17,9 @@
 use egui::{Context, RichText, Ui};
 
 use super::kit::{self, Status};
-use crate::commands::{self, OutputCommand, RecordingCommand, RecordingSetting, Stream};
+use crate::commands::{
+    self, OutputCommand, RecordingCommand, RecordingSetting, SettingsCommand, Stream,
+};
 use crate::gpu::types::OutputResolution;
 use crate::recording::types::{Container, VideoCodec};
 use crate::settings::AlphaOutputMode;
@@ -145,7 +147,10 @@ pub fn page(ui: &mut Ui, s: &mut ShellState<'_>) {
                 if let Some(i) =
                     kit::pick(ui, "v2_output_alpha", 200.0, cur.display_name(), &names, at)
                 {
-                    kit::send(ui, "set_output_alpha", AlphaOutputMode::ALL[i]);
+                    commands::send(
+                        ui.ctx(),
+                        SettingsCommand::OutputAlpha(AlphaOutputMode::ALL[i]),
+                    );
                 }
             });
             kit::row_help(

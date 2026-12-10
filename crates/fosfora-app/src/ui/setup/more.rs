@@ -3,6 +3,7 @@
 use egui::{Context, RichText, Ui};
 
 use super::kit::{self, Status};
+use crate::commands::{self, SettingsCommand as Setting};
 use crate::settings::{FlashLimit, ParticleQuality};
 use crate::ui::shell::ShellState;
 use crate::ui::widgets::Mark;
@@ -64,6 +65,7 @@ pub fn sync_page(ui: &mut Ui) {
 
 #[cfg(feature = "link")]
 fn link_block(ui: &mut Ui, i: &crate::ui::panels::link_panel::LinkInfo) {
+    use crate::commands::LinkCommand;
     use crate::link::LinkMode;
     kit::block(
         ui,
@@ -71,7 +73,7 @@ fn link_block(ui: &mut Ui, i: &crate::ui::panels::link_panel::LinkInfo) {
         Some(&link_status(i)),
         |ui| {
             if kit::switch(ui, i.enabled, "Ableton Link").clicked() {
-                kit::send(ui, "link_set_enabled", !i.enabled);
+                commands::send(ui.ctx(), LinkCommand::SetEnabled(!i.enabled));
             }
         },
         |ui| {
@@ -82,19 +84,16 @@ fn link_block(ui: &mut Ui, i: &crate::ui::panels::link_panel::LinkInfo) {
             );
             ui.add_space(6.0);
             kit::row(ui, "Role", |ui| {
-                for (k, (mode, name)) in [
+                for (mode, name) in [
                     (LinkMode::Follow, "Follow the session"),
                     (LinkMode::Lead, "Lead the session"),
-                ]
-                .into_iter()
-                .enumerate()
-                {
+                ] {
                     if ui
                         .selectable_label(i.mode == mode, RichText::new(name).size(kit::LABEL_SIZE))
                         .clicked()
                         && i.mode != mode
                     {
-                        kit::send(ui, "link_set_mode", k as u8);
+                        commands::send(ui.ctx(), LinkCommand::Mode(mode));
                     }
                 }
             });
@@ -121,7 +120,7 @@ fn link_block(ui: &mut Ui, i: &crate::ui::panels::link_panel::LinkInfo) {
                 #[expect(clippy::float_cmp, reason = "only an exact match selects a menu entry")]
                 let at = Q.iter().position(|q| *q == i.quantum);
                 if let Some(k) = kit::pick(ui, "v2_link_q", 140.0, &beats(i.quantum), &names, at) {
-                    kit::send(ui, "link_set_quantum", Q[k]);
+                    commands::send(ui.ctx(), LinkCommand::Quantum(Q[k]));
                 }
             });
             kit::row(ui, "Transport", |ui| {
@@ -134,7 +133,7 @@ fn link_block(ui: &mut Ui, i: &crate::ui::panels::link_panel::LinkInfo) {
                     )
                     .changed()
                 {
-                    kit::send(ui, "link_set_start_stop", on);
+                    commands::send(ui.ctx(), LinkCommand::StartStopSync(on));
                 }
             });
             if i.enabled {
@@ -229,6 +228,11 @@ fn committed_text(
     None
 }
 
+/// Queue a settings change.
+fn set(ui: &Ui, command: Setting) {
+    commands::send(ui.ctx(), command);
+}
+
 #[cfg(feature = "webcam")]
 use crate::media::stream::StreamLight;
 
@@ -313,7 +317,7 @@ fn stream_rows(ui: &mut Ui, streams: &[crate::settings::RtmpStream]) {
         });
     }
     if edited != streams {
-        kit::send(ui, "set_rtmp_streams", edited);
+        set(ui, Setting::RtmpStreams(edited));
     }
     ui.add_space(4.0);
 }
@@ -340,7 +344,7 @@ pub fn general_page(ui: &mut Ui, s: &mut ShellState<'_>) {
                     &names,
                     at,
                 ) {
-                    kit::send(ui, "set_particle_quality", ParticleQuality::ALL[i]);
+                    set(ui, Setting::ParticleQuality(ParticleQuality::ALL[i]));
                 }
             });
             kit::row_help(
@@ -366,7 +370,7 @@ pub fn general_page(ui: &mut Ui, s: &mut ShellState<'_>) {
                 if let Some(i) =
                     kit::pick(ui, "v2_flash_limit", 200.0, cur.display_name(), &names, at)
                 {
-                    kit::send(ui, "set_flash_limit", FlashLimit::ALL[i]);
+                    set(ui, Setting::FlashLimit(FlashLimit::ALL[i]));
                 }
             });
             kit::row_help(
@@ -394,7 +398,7 @@ pub fn general_page(ui: &mut Ui, s: &mut ShellState<'_>) {
                     )
                     .changed()
                 {
-                    kit::send(ui, "set_ffmpeg_webcam", on);
+                    set(ui, Setting::WebcamThroughFfmpeg(on));
                 }
                 kit::help(
                     ui,

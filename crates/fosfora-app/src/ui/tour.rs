@@ -35,7 +35,7 @@ use egui::{Align2, Area, Context, Id, Order, Pos2, Rect, RichText, Sense, Ui, Ve
 
 use super::theme::colors::theme_colors;
 use super::theme::tokens::{BODY_SIZE, SMALL_SIZE};
-use crate::commands::{self, LayerCommand, PresetCommand, UiCommand};
+use crate::commands::{self, LayerCommand, PresetCommand, SettingsCommand, UiCommand};
 
 /// A part of the interface a tour can point at.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -781,10 +781,8 @@ fn go_to(ctx: &Context, tour: Tour, step: usize) {
 /// skipping both mean "don't start this by itself again".
 pub fn end(ctx: &Context) {
     if let Some(r) = running(ctx) {
-        ctx.data_mut(|d| {
-            d.remove::<Running>(state_id());
-            d.insert_temp(Id::new("tour_done"), r.tour.key());
-        });
+        ctx.data_mut(|d| d.remove::<Running>(state_id()));
+        commands::send(ctx, SettingsCommand::TourDone(r.tour.key()));
     }
 }
 
@@ -1261,8 +1259,8 @@ mod tests {
                 }
                 h.settle(1);
                 assert_eq!(current(&h.ctx), None, "{} did not finish", tour.name());
-                let done = h.ctx.data(|d| d.get_temp::<&str>(Id::new("tour_done")));
-                assert_eq!(done, Some(tour.key()));
+                let done = UiCommand::from(SettingsCommand::TourDone(tour.key()));
+                assert!(commands::any_queued(&h.ctx, |c| *c == done));
             }
         }
     }
@@ -1413,10 +1411,8 @@ mod tests {
         h.settle(3);
         h.key(Key::Escape);
         assert_eq!(current(&h.ctx), None);
-        assert_eq!(
-            h.ctx.data(|d| d.get_temp::<&str>(Id::new("tour_done"))),
-            Some("first_run")
-        );
+        let done = UiCommand::from(SettingsCommand::TourDone("first_run"));
+        assert!(commands::any_queued(&h.ctx, |c| *c == done));
 
         let mut h = ShellHarness::new(Vec2::new(1400.0, 900.0));
         start(&h.ctx, Tour::FirstRun);

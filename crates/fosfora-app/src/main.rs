@@ -8,8 +8,6 @@ use fosfora_app::depth;
 use fosfora_app::effect;
 use fosfora_app::gpu;
 use fosfora_app::headless;
-#[cfg(feature = "link")]
-use fosfora_app::link;
 use fosfora_app::media;
 use fosfora_app::midi;
 #[cfg(feature = "ndi")]
@@ -18,7 +16,6 @@ use fosfora_app::output_window;
 use fosfora_app::params;
 use fosfora_app::paths;
 use fosfora_app::recording;
-use fosfora_app::settings;
 use fosfora_app::signal;
 #[cfg(all(target_os = "macos", feature = "syphon"))]
 use fosfora_app::syphon;
@@ -1583,74 +1580,11 @@ impl ApplicationHandler for FosforaApp {
                     }
                 }
 
-                // Handle output-alpha mode change from settings panel
-                let set_output_alpha: Option<crate::settings::AlphaOutputMode> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("set_output_alpha")));
-                if let Some(mode) = set_output_alpha {
-                    app.settings.output_alpha = mode;
-                    app.settings.save();
-                }
-
-                // Handle particle quality change from settings panel
-                let set_quality: Option<crate::settings::ParticleQuality> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("set_particle_quality")));
-                if let Some(quality) = set_quality {
-                    app.settings.particle_quality = quality;
-                    app.settings.save();
-                    // Reload active effect to rebuild particle system with new buffer size
-                    let active = app.layer_stack.active_layer;
-                    if let Some(layer) = app.layer_stack.layers.get(active) {
-                        if let Some(effect_idx) = layer.effect_index() {
-                            app.load_effect_on_layer(active, effect_idx);
-                        }
-                    }
-                }
-
-                // Handle band-scale change from settings panel (A1 #1452)
-                let set_band_scale: Option<crate::settings::BandScale> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("set_band_scale")));
-                if let Some(scale) = set_band_scale {
-                    app.settings.band_scale = scale;
-                    app.settings.save();
-                    // Rebuild the audio pipeline so the analyzer picks up the new scaling.
-                    app.audio.set_band_scale(scale);
-                }
-
-                // Persist the input trim (#84). The slider already set it live.
-                let set_input_trim: Option<f32> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("set_input_trim")));
-                if let Some(db) = set_input_trim {
-                    app.settings.input_trim_db = db;
-                    app.settings.save();
-                }
-
-                // Persist the A/V sync offset (#80). The slider already set it live.
-                let set_sync_offset: Option<f32> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("set_sync_offset")));
-                if let Some(ms) = set_sync_offset {
-                    app.settings.sync_offset_ms = ms;
-                    app.settings.save();
-                }
-
-                // Handle auto-reconnect toggle from settings panel (A9 #1460)
-                let set_auto_reconnect: Option<bool> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("set_auto_reconnect")));
-                if let Some(on) = set_auto_reconnect {
-                    app.settings.auto_reconnect = on;
-                    app.settings.save();
-                    app.audio.set_auto_reconnect(on);
+                // Settings requests from the interface.
+                for command in commands::take_where(&app.egui_overlay.context(), |c| {
+                    matches!(c, UiCommand::Settings(_))
+                }) {
+                    app.apply(command);
                 }
 
                 // "Full output" in the shell's top bar hides the interface, the
@@ -1732,100 +1666,10 @@ impl ApplicationHandler for FosforaApp {
                     }
                 }
 
-                // A tour finished or skipped: it no longer starts by itself.
-                let tour_done: Option<&'static str> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("tour_done")));
-                if let Some(key) = tour_done {
-                    if !app.settings.tours_done.iter().any(|k| k == key) {
-                        app.settings.tours_done.push(key.to_string());
-                        app.settings.save();
-                    }
-                }
-
-                // Photosensitivity flash limiter (#108)
-                let set_flash_limit: Option<fosfora_app::settings::FlashLimit> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("set_flash_limit")));
-                if let Some(limit) = set_flash_limit {
-                    app.settings.flash_limit = limit;
-                    app.settings.save();
-                }
-
-                // Persist A18 structure tuning after a slider release (#1510). The live value
-                // already reached the audio thread via the shared Arc; here we just snapshot the
-                // newest config into settings and save (no rebuild).
-                let tuning_dirty: Option<bool> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("structure_tuning_dirty")));
-                if tuning_dirty == Some(true) {
-                    app.settings.structure_tuning =
-                        *app.audio.tuning().lock().unwrap_or_else(|e| e.into_inner());
-                    app.settings.save();
-                }
-
-                // Persist the A7 tempo prior after a slider release / preset pick (#1458). Same
-                // deal as the A18 tuning above: the live value already reached the audio thread
-                // through the shared Arc, so this only snapshots it into settings and saves.
-                let tempo_dirty: Option<bool> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("tempo_config_dirty")));
-                if tempo_dirty == Some(true) {
-                    app.settings.tempo = app
-                        .audio
-                        .tempo()
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .config;
-                    app.settings.save();
-                }
-
-                // Handle FFmpeg webcam toggle from settings panel
                 #[cfg(feature = "webcam")]
                 {
-                    let set_ffmpeg: Option<bool> = app
-                        .egui_overlay
-                        .context()
-                        .data_mut(|d| d.remove_temp(egui::Id::new("set_ffmpeg_webcam")));
-                    if let Some(use_ffmpeg) = set_ffmpeg {
-                        if use_ffmpeg && !crate::media::webcam_ffmpeg::ffmpeg_available() {
-                            app.status_error = Some((
-                                "FFmpeg not found in PATH. Install FFmpeg to use this feature."
-                                    .into(),
-                                std::time::Instant::now(),
-                            ));
-                        } else {
-                            app.set_webcam_backend(use_ffmpeg);
-                            let backend = if use_ffmpeg { "FFmpeg" } else { "native" };
-                            let device_count = app.webcam_devices.len();
-                            log::info!(
-                                "Webcam backend switched to {backend}, {device_count} device(s) found"
-                            );
-                            app.status_error = Some((
-                                format!(
-                                    "Webcam: {backend} backend, {device_count} device(s) found"
-                                ),
-                                std::time::Instant::now(),
-                            ));
-                        }
-                    }
-                }
-
-                #[cfg(feature = "webcam")]
-                {
-                    let streams: Option<Vec<crate::settings::RtmpStream>> = app
-                        .egui_overlay
-                        .context()
-                        .data_mut(|d| d.remove_temp(egui::Id::new("set_rtmp_streams")));
-                    if let Some(streams) = streams {
-                        app.set_rtmp_streams(streams);
-                    }
                     // Where each stream stands, for the settings page. After
-                    // the change above, so the list lines up with the
+                    // the settings requests, so the list lines up with the
                     // settings the page draws next.
                     let status: crate::ui::setup::StreamStatuses = app.stream_lights();
                     app.egui_overlay.context().data_mut(|d| {
@@ -1833,54 +1677,12 @@ impl ApplicationHandler for FosforaApp {
                     });
                 }
 
-                // Handle audio device switch from UI
-                let switch_audio: Option<String> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("switch_audio_device")));
-                if let Some(device_str) = switch_audio {
-                    let device_name = if device_str.is_empty() {
-                        None
-                    } else {
-                        Some(device_str.as_str())
-                    };
-                    app.audio.switch_device(device_name);
-                    app.settings.audio_device = if device_str.is_empty() {
-                        None
-                    } else {
-                        Some(device_str)
-                    };
-                    app.settings.save();
-                }
-
-                // Handle Ableton Link signals from UI
+                // Ableton Link requests from the interface.
                 #[cfg(feature = "link")]
-                {
-                    let ctx = app.egui_overlay.context();
-                    let enable: Option<bool> =
-                        ctx.data_mut(|d| d.remove_temp(egui::Id::new("link_set_enabled")));
-                    if let Some(on) = enable {
-                        app.link.set_enabled(on);
-                    }
-                    let mode: Option<u8> =
-                        ctx.data_mut(|d| d.remove_temp(egui::Id::new("link_set_mode")));
-                    if let Some(m) = mode {
-                        app.link.set_mode(if m == 1 {
-                            crate::link::LinkMode::Lead
-                        } else {
-                            crate::link::LinkMode::Follow
-                        });
-                    }
-                    let quantum: Option<f64> =
-                        ctx.data_mut(|d| d.remove_temp(egui::Id::new("link_set_quantum")));
-                    if let Some(q) = quantum {
-                        app.link.set_quantum(q);
-                    }
-                    let sss: Option<bool> =
-                        ctx.data_mut(|d| d.remove_temp(egui::Id::new("link_set_start_stop")));
-                    if let Some(on) = sss {
-                        app.link.set_start_stop_sync(on);
-                    }
+                for command in commands::take_where(&app.egui_overlay.context(), |c| {
+                    matches!(c, UiCommand::Link(_))
+                }) {
+                    app.apply(command);
                 }
 
                 // Output stream requests from the interface.
@@ -3715,9 +3517,9 @@ fn main() -> Result<()> {
                 })
                 .unwrap_or((640, 360));
             let quality = match flag("--quality").as_deref() {
-                Some("low") => crate::settings::ParticleQuality::Low,
-                Some("high") => crate::settings::ParticleQuality::High,
-                _ => crate::settings::ParticleQuality::Medium,
+                Some("low") => fosfora_app::settings::ParticleQuality::Low,
+                Some("high") => fosfora_app::settings::ParticleQuality::High,
+                _ => fosfora_app::settings::ParticleQuality::Medium,
             };
             let window_secs = flag("--window-secs")
                 .and_then(|w| w.parse().ok())

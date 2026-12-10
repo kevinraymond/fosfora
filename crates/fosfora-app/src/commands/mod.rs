@@ -11,20 +11,26 @@
 //! the order of work within a frame.
 
 mod layer;
+#[cfg(feature = "link")]
+mod link;
 mod morph;
 mod output;
 mod particle;
 mod preset;
 mod recording;
 mod scene;
+mod settings;
 
 pub use layer::LayerCommand;
+#[cfg(feature = "link")]
+pub use link::LinkCommand;
 pub use morph::MorphCommand;
 pub use output::{OutputCommand, Stream};
 pub use particle::{ParticleCommand, ParticleSetting, VideoTransport};
 pub use preset::PresetCommand;
 pub use recording::{RecordingCommand, RecordingSetting};
 pub use scene::{SceneCommand, TimelineEdit};
+pub use settings::SettingsCommand;
 
 use crate::app::App;
 
@@ -32,12 +38,15 @@ use crate::app::App;
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiCommand {
     Layer(LayerCommand),
+    #[cfg(feature = "link")]
+    Link(LinkCommand),
     Morph(MorphCommand),
     Output(OutputCommand),
     Particle(ParticleCommand),
     Preset(PresetCommand),
     Recording(RecordingCommand),
     Scene(SceneCommand),
+    Settings(SettingsCommand),
 }
 
 /// The commands sent since the last take, oldest first.
@@ -84,12 +93,15 @@ impl App {
     pub fn apply(&mut self, command: UiCommand) {
         match command {
             UiCommand::Layer(c) => layer::apply(self, c),
+            #[cfg(feature = "link")]
+            UiCommand::Link(c) => link::apply(self, c),
             UiCommand::Morph(c) => morph::apply(self, c),
             UiCommand::Output(c) => output::apply(self, c),
             UiCommand::Particle(c) => particle::apply(self, c),
             UiCommand::Preset(c) => preset::apply(self, c),
             UiCommand::Recording(c) => recording::apply(self, c),
             UiCommand::Scene(c) => scene::apply(self, c),
+            UiCommand::Settings(c) => settings::apply(self, c),
         }
     }
 }
