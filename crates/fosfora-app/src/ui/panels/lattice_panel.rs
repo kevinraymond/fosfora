@@ -3,7 +3,7 @@
 //! Shown only when the active layer's effect is a Lattice effect (its particle
 //! system carries a `LatticeSim`). Modeled on `obstacle_panel`: it reads a
 //! snapshot of the effect's `LatticeParams` and writes edits back as a
-//! `LatticeCommand` via egui temp data, applied in `main.rs` after the UI pass.
+//! `SimCommand::Lattice`, applied by `App::apply` after the UI pass.
 //!
 //! Layout: the live-performance controls (Rule, Grid, Reseed/Randomise) stay
 //! always visible; everything else is grouped into collapsible subsections so
@@ -22,14 +22,6 @@ pub struct LatticeInfo {
     /// The effect's `.pfx` defaults, so "Reset to defaults" restores the preset's
     /// look rather than the hard-coded base defaults.
     pub defaults: LatticeParams,
-}
-
-/// Edit emitted by the panel, applied to the active effect in `main.rs`.
-#[derive(Clone, Default)]
-pub struct LatticeCommand {
-    pub params: LatticeParams,
-    /// Reseed the grid next frame (preset/init/grid change, or a button press).
-    pub reseed: bool,
 }
 
 pub fn draw_lattice_panel(ui: &mut Ui, info: &LatticeInfo) {
@@ -306,11 +298,7 @@ pub fn draw_lattice_panel(ui: &mut Ui, info: &LatticeInfo) {
     }
 
     if changed || reseed {
-        ui.ctx().data_mut(|d| {
-            d.insert_temp(
-                egui::Id::new("lattice_cmd"),
-                LatticeCommand { params: p, reseed },
-            );
-        });
+        let command = crate::commands::SimCommand::Lattice { params: p, reseed };
+        crate::commands::send(ui.ctx(), command);
     }
 }

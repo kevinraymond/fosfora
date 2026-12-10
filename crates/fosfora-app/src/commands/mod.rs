@@ -16,12 +16,14 @@ mod layer;
 mod link;
 mod media;
 mod morph;
+mod obstacle;
 mod output;
 mod particle;
 mod preset;
 mod recording;
 mod scene;
 mod settings;
+mod sim;
 
 pub use effect::EffectCommand;
 pub use layer::LayerCommand;
@@ -29,12 +31,14 @@ pub use layer::LayerCommand;
 pub use link::LinkCommand;
 pub use media::MediaCommand;
 pub use morph::MorphCommand;
+pub use obstacle::{ObstacleCommand, ObstacleSetting};
 pub use output::{OutputCommand, Stream};
 pub use particle::{ParticleCommand, ParticleSetting, VideoTransport};
 pub use preset::PresetCommand;
 pub use recording::{RecordingCommand, RecordingSetting};
 pub use scene::{SceneCommand, TimelineEdit};
 pub use settings::SettingsCommand;
+pub use sim::SimCommand;
 
 use crate::app::App;
 
@@ -47,12 +51,14 @@ pub enum UiCommand {
     Link(LinkCommand),
     Media(MediaCommand),
     Morph(MorphCommand),
+    Obstacle(ObstacleCommand),
     Output(OutputCommand),
     Particle(ParticleCommand),
     Preset(PresetCommand),
     Recording(RecordingCommand),
     Scene(SceneCommand),
     Settings(SettingsCommand),
+    Sim(SimCommand),
 }
 
 /// The commands sent since the last take, oldest first.
@@ -104,12 +110,14 @@ impl App {
             UiCommand::Link(c) => link::apply(self, c),
             UiCommand::Media(c) => media::apply(self, c),
             UiCommand::Morph(c) => morph::apply(self, c),
+            UiCommand::Obstacle(c) => obstacle::apply(self, c),
             UiCommand::Output(c) => output::apply(self, c),
             UiCommand::Particle(c) => particle::apply(self, c),
             UiCommand::Preset(c) => preset::apply(self, c),
             UiCommand::Recording(c) => recording::apply(self, c),
             UiCommand::Scene(c) => scene::apply(self, c),
             UiCommand::Settings(c) => settings::apply(self, c),
+            UiCommand::Sim(c) => sim::apply(self, c),
         }
     }
 }

@@ -21,11 +21,9 @@ use fosfora_app::syphon;
 use fosfora_app::trama;
 use fosfora_app::ui;
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Result;
-use crossbeam_channel::Receiver;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, KeyEvent, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
@@ -38,7 +36,6 @@ use effect::loader::EffectLoader;
 struct FosforaApp {
     app: Option<App>,
     window: Option<Arc<Window>>,
-    obstacle_dialog_rx: Option<Receiver<PathBuf>>,
     /// Debounced param save: (effect_index, last_change_time)
     param_save_pending: Option<(usize, std::time::Instant)>,
     /// Window creation or `App::new` failed: the event loop is told to exit, and `main` turns
@@ -54,7 +51,6 @@ impl FosforaApp {
         Self {
             app: None,
             window: None,
-            obstacle_dialog_rx: None,
             param_save_pending: None,
             init_failed: false,
             device_lost: false,
@@ -1603,377 +1599,14 @@ impl ApplicationHandler for FosforaApp {
                     app.apply(command);
                 }
 
-                // Handle lattice panel signals — apply edits to the active effect's
-                // LatticeSim (rebuild on grid change, reseed on request).
-                {
-                    use crate::ui::panels::lattice_panel::LatticeCommand;
-                    let lattice_cmd: Option<LatticeCommand> = app
-                        .egui_overlay
-                        .context()
-                        .data_mut(|d| d.remove_temp(egui::Id::new("lattice_cmd")));
-                    if let Some(cmd) = lattice_cmd {
-                        app.preset_store.mark_dirty();
-                        let device = app.gpu.device.clone();
-                        let hdr = crate::gpu::GpuContext::hdr_format();
-                        if let Some(layer) = app.layer_stack.active_mut() {
-                            if let Some(e) = layer.as_effect_mut() {
-                                if let Some(ps) = &mut e.pass_executor.particle_system {
-                                    ps.lattice_params = cmd.params;
-                                    ps.init_lattice(&device, hdr);
-                                    if cmd.reseed {
-                                        ps.request_lattice_seed();
-                                    }
-                                }
-                            }
-                        }
-                    }
+                // Lattice, helix and obstacle requests from the interface,
+                // then the file the obstacle dialog returned.
+                for command in commands::take_where(&app.egui_overlay.context(), |c| {
+                    matches!(c, UiCommand::Sim(_) | UiCommand::Obstacle(_))
+                }) {
+                    app.apply(command);
                 }
-
-                // Handle helix panel signals — apply edits to the active
-                // effect's HelixSim (rebuild on grid / ring-length change).
-                {
-                    use crate::ui::panels::helix_panel::HelixCommand;
-                    let helix_cmd: Option<HelixCommand> = app
-                        .egui_overlay
-                        .context()
-                        .data_mut(|d| d.remove_temp(egui::Id::new("helix_cmd")));
-                    if let Some(cmd) = helix_cmd {
-                        app.preset_store.mark_dirty();
-                        let device = app.gpu.device.clone();
-                        let hdr = crate::gpu::GpuContext::hdr_format();
-                        if let Some(layer) = app.layer_stack.active_mut() {
-                            if let Some(e) = layer.as_effect_mut() {
-                                if let Some(ps) = &mut e.pass_executor.particle_system {
-                                    ps.helix_params = cmd.params;
-                                    ps.init_helix(&device, hdr);
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Handle obstacle panel signals
-                {
-                    use crate::ui::panels::obstacle_panel::ObstacleCommand;
-                    #[cfg(feature = "webcam")]
-                    let mut obstacle_start_webcam = false;
-                    #[cfg(feature = "depth")]
-                    let mut obstacle_start_depth = false;
-                    let obstacle_cmd: Option<ObstacleCommand> = app
-                        .egui_overlay
-                        .context()
-                        .data_mut(|d| d.remove_temp(egui::Id::new("obstacle_cmd")));
-                    if let Some(cmd) = obstacle_cmd.filter(|c| !matches!(c, ObstacleCommand::None))
-                    {
-                        app.preset_store.mark_dirty();
-                        #[cfg(feature = "video")]
-                        let active_idx = app.layer_stack.active_layer;
-                        if let Some(layer) = app.layer_stack.active_mut() {
-                            if let Some(e) = layer.as_effect_mut() {
-                                if let Some(ps) = &mut e.pass_executor.particle_system {
-                                    match cmd {
-                                        ObstacleCommand::SetEnabled(en) => {
-                                            ps.obstacle_enabled = en;
-                                        }
-                                        ObstacleCommand::SetMode(mode) => {
-                                            ps.obstacle_mode = mode;
-                                        }
-                                        ObstacleCommand::SetFit(fit) => {
-                                            ps.obstacle_fit = fit;
-                                        }
-                                        ObstacleCommand::SetThreshold(t) => {
-                                            ps.obstacle_threshold = t;
-                                        }
-                                        ObstacleCommand::SetElasticity(e_val) => {
-                                            ps.obstacle_elasticity = e_val;
-                                        }
-                                        ObstacleCommand::LoadImage => {
-                                            // Open file dialog for obstacle image
-                                            if self.obstacle_dialog_rx.is_none() {
-                                                let (tx, rx) = crossbeam_channel::bounded(1);
-                                                self.obstacle_dialog_rx = Some(rx);
-                                                std::thread::Builder::new()
-                                                    .name("obstacle-dialog".into())
-                                                    .spawn(move || {
-                                                        let dialog = rfd::FileDialog::new()
-                                                            .add_filter(
-                                                                "Images",
-                                                                &[
-                                                                    "png", "jpg", "jpeg", "webp",
-                                                                    "bmp",
-                                                                ],
-                                                            );
-                                                        if let Some(path) = dialog.pick_file() {
-                                                            let _ = tx.send(path);
-                                                        }
-                                                    })
-                                                    .ok();
-                                            }
-                                        }
-                                        ObstacleCommand::LoadVideo => {
-                                            // The dialog and the decode both run on the
-                                            // loader's thread; the result lands through
-                                            // the particle source drain (#3159).
-                                            #[cfg(feature = "video")]
-                                            {
-                                                let request = crate::gpu::particle::SourceRequest {
-                                                    layer_idx: active_idx,
-                                                    as_obstacle: true,
-                                                    ..Default::default()
-                                                };
-                                                if let Err(e) = app
-                                                    .particle_source_loader
-                                                    .open_video_dialog(request)
-                                                {
-                                                    log::error!(
-                                                        "Could not open the obstacle video dialog: {e}"
-                                                    );
-                                                }
-                                            }
-                                        }
-                                        ObstacleCommand::LoadModel => {
-                                            // File dialog for a 3D-model obstacle
-                                            // (.glb/.gltf mesh or .ply/.splat cloud, #1851).
-                                            if self.obstacle_dialog_rx.is_none() {
-                                                let (tx, rx) = crossbeam_channel::bounded(1);
-                                                self.obstacle_dialog_rx = Some(rx);
-                                                std::thread::Builder::new()
-                                                    .name("obstacle-model-dialog".into())
-                                                    .spawn(move || {
-                                                        let dialog = rfd::FileDialog::new()
-                                                            .add_filter(
-                                                                "3D model",
-                                                                &["glb", "gltf", "ply", "splat"],
-                                                            );
-                                                        if let Some(path) = dialog.pick_file() {
-                                                            let _ = tx.send(path);
-                                                        }
-                                                    })
-                                                    .ok();
-                                            }
-                                        }
-                                        ObstacleCommand::UseWebcam => {
-                                            // Start webcam capture if not already running
-                                            #[cfg(feature = "webcam")]
-                                            {
-                                                obstacle_start_webcam = true;
-                                                ps.obstacle_enabled = true;
-                                                ps.obstacle_source =
-                                                    Some(gpu::particle::ObstacleSource::Webcam);
-                                                ps.obstacle_image_path = None;
-                                            }
-                                        }
-                                        ObstacleCommand::UseDepth => {
-                                            #[cfg(feature = "depth")]
-                                            {
-                                                if !crate::depth::model::ort_available() {
-                                                    log::error!(
-                                                        "ONNX Runtime not available for depth estimation"
-                                                    );
-                                                } else {
-                                                    obstacle_start_depth = true;
-                                                    ps.obstacle_enabled = true;
-                                                    ps.obstacle_source =
-                                                        Some(gpu::particle::ObstacleSource::Depth);
-                                                    ps.obstacle_image_path = None;
-                                                }
-                                            }
-                                        }
-                                        ObstacleCommand::DownloadDepthModel => {
-                                            #[cfg(feature = "depth")]
-                                            {
-                                                if app.depth_download.is_none()
-                                                    || app
-                                                        .depth_download
-                                                        .as_ref()
-                                                        .map_or(false, |p| !p.is_downloading())
-                                                {
-                                                    app.depth_download =
-                                                        Some(crate::depth::model::download_model());
-                                                    log::info!("Starting depth model download");
-                                                }
-                                            }
-                                        }
-                                        ObstacleCommand::Clear => {
-                                            ps.clear_obstacle(&app.gpu.device, &app.gpu.queue);
-                                            // Stop depth thread when obstacle cleared
-                                            #[cfg(feature = "depth")]
-                                            {
-                                                app.depth_thread = None;
-                                            }
-                                            #[cfg(feature = "webcam")]
-                                            app.cleanup_webcam_if_unused();
-                                        }
-                                        ObstacleCommand::SetWaterEnabled(en) => {
-                                            ps.obstacle_water_enabled = en;
-                                        }
-                                        ObstacleCommand::SetWaterLevel(v) => {
-                                            ps.obstacle_water_params.level_scale = v;
-                                        }
-                                        ObstacleCommand::SetWaterSource(v) => {
-                                            ps.obstacle_water_params.source_rate = v;
-                                        }
-                                        ObstacleCommand::SetWaterDrain(v) => {
-                                            ps.obstacle_water_params.drain = v;
-                                        }
-                                        ObstacleCommand::SetWaterFlux(v) => {
-                                            ps.obstacle_water_params.flux_gain = v;
-                                        }
-                                        ObstacleCommand::SetModelSpin(v) => {
-                                            ps.obstacle_model_spin = v;
-                                        }
-                                        ObstacleCommand::SetModelDisplay(v) => {
-                                            ps.obstacle_model_display = v;
-                                        }
-                                        ObstacleCommand::SetFluidEnabled(en) => {
-                                            ps.obstacle_fluid_enabled = en;
-                                        }
-                                        ObstacleCommand::SetFluidSpeed(v) => {
-                                            ps.obstacle_fluid_params.flow_speed = v;
-                                        }
-                                        ObstacleCommand::SetFluidCoupling(v) => {
-                                            ps.obstacle_fluid_coupling = v;
-                                        }
-                                        ObstacleCommand::SetFluidVorticity(v) => {
-                                            ps.obstacle_fluid_params.vorticity = v;
-                                        }
-                                        ObstacleCommand::SetFluidViscosity(v) => {
-                                            ps.obstacle_fluid_params.viscosity = v;
-                                        }
-                                        ObstacleCommand::SetFluidGrid(g) => {
-                                            ps.obstacle_fluid_grid = g;
-                                        }
-                                        ObstacleCommand::None => {}
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    // Deferred webcam/depth starts (outside mutable layer_stack borrow)
-                    #[cfg(feature = "webcam")]
-                    if obstacle_start_webcam {
-                        if let Err(e) = app.ensure_default_webcam() {
-                            log::error!("Failed to start webcam for obstacle: {e}");
-                            app.status_error =
-                                Some((format!("Webcam failed: {e}"), std::time::Instant::now()));
-                        }
-                    }
-                    #[cfg(feature = "depth")]
-                    if obstacle_start_depth {
-                        #[cfg(feature = "webcam")]
-                        if let Err(e) = app.ensure_default_webcam() {
-                            log::error!("Failed to start webcam for depth obstacle: {e}");
-                            app.status_error =
-                                Some((format!("Webcam failed: {e}"), std::time::Instant::now()));
-                        }
-                        if app.depth_thread.is_none() {
-                            let model_path = crate::depth::model::model_path();
-                            match crate::depth::thread::DepthThread::start(model_path) {
-                                Ok(dt) => {
-                                    app.depth_thread = Some(dt);
-                                    log::info!("Depth estimation thread started");
-                                }
-                                Err(e) => {
-                                    log::error!("Failed to start depth thread: {e}");
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Handle obstacle webcam device switch
-                #[cfg(feature = "webcam")]
-                {
-                    let switch_obs_device: Option<u32> = app.egui_overlay.context().data_mut(|d| {
-                        d.remove_temp(egui::Id::new("switch_obstacle_webcam_device"))
-                    });
-                    if let Some(new_idx) = switch_obs_device {
-                        // The previous camera keeps running until the new
-                        // one is, so a camera that fails to open changes
-                        // nothing.
-                        let started = app
-                            .webcam_device_name(new_idx)
-                            .ok_or_else(|| "Camera is no longer connected".to_string())
-                            .and_then(|name| app.ensure_webcam(&name));
-                        match started {
-                            Ok(_) => {
-                                app.set_default_webcam(new_idx);
-                                app.cleanup_webcam_if_unused();
-                            }
-                            Err(e) => {
-                                log::error!("Failed to switch obstacle webcam device: {e}");
-                                app.status_error = Some((
-                                    format!("Camera failed: {e}"),
-                                    std::time::Instant::now(),
-                                ));
-                                app.refresh_webcam_devices();
-                            }
-                        }
-                    }
-                }
-
-                // Drain obstacle file dialog result (non-blocking)
-                if let Some(ref rx) = self.obstacle_dialog_rx {
-                    if let Ok(path) = rx.try_recv() {
-                        self.obstacle_dialog_rx = None;
-                        let ext = path
-                            .extension()
-                            .map(|e| e.to_string_lossy().to_lowercase())
-                            .unwrap_or_default();
-                        let is_model = matches!(ext.as_str(), "glb" | "gltf" | "ply" | "splat");
-                        if is_model {
-                            let path_str = path.to_string_lossy().to_string();
-                            if let Some(layer) = app.layer_stack.active_mut() {
-                                if let Some(e) = layer.as_effect_mut() {
-                                    if let Some(ps) = &mut e.pass_executor.particle_system {
-                                        if let Err(err) =
-                                            ps.set_obstacle_model(&app.gpu.device, &path)
-                                        {
-                                            log::error!("Failed to load obstacle model: {err}");
-                                            app.status_error = Some((
-                                                format!("Model load failed: {err}"),
-                                                std::time::Instant::now(),
-                                            ));
-                                        } else {
-                                            log::info!("Loaded obstacle model: {path_str}");
-                                        }
-                                    }
-                                }
-                            }
-                        } else {
-                            match image::open(&path) {
-                                Ok(img) => {
-                                    let rgba = img.to_rgba8();
-                                    let (w, h) = rgba.dimensions();
-                                    let path_str = path.to_string_lossy().to_string();
-                                    if let Some(layer) = app.layer_stack.active_mut() {
-                                        if let Some(e) = layer.as_effect_mut() {
-                                            if let Some(ps) = &mut e.pass_executor.particle_system {
-                                                ps.set_obstacle_image(
-                                                    &app.gpu.device,
-                                                    &app.gpu.queue,
-                                                    &rgba,
-                                                    w,
-                                                    h,
-                                                    Some(path_str),
-                                                );
-                                            }
-                                        }
-                                    }
-                                }
-                                Err(e) => log::error!("Failed to load obstacle image: {e}"),
-                            }
-                        }
-                        // Stop depth thread + webcam if switching away from depth/webcam source
-                        #[cfg(feature = "depth")]
-                        {
-                            app.depth_thread = None;
-                        }
-                        #[cfg(feature = "webcam")]
-                        app.cleanup_webcam_if_unused();
-                        app.preset_store.mark_dirty();
-                    }
-                }
+                app.poll_obstacle_dialog();
 
                 // Media and camera layer requests from the interface.
                 for command in commands::take_where(&app.egui_overlay.context(), |c| {
@@ -2925,7 +2558,7 @@ fn main() -> Result<()> {
                 .iter()
                 .position(|a| a == "--out")
                 .and_then(|j| args.get(j + 1))
-                .map(PathBuf::from);
+                .map(std::path::PathBuf::from);
             match signal::run_dump(std::path::Path::new(input), out.as_deref(), &cli) {
                 Ok(()) => return Ok(()),
                 Err(e) => {

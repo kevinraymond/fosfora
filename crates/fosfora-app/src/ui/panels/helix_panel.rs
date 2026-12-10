@@ -2,7 +2,7 @@
 //!
 //! Shown only when the active layer's effect carries a `HelixSim`. Modeled on
 //! `lattice_panel`: it reads a snapshot of the effect's `HelixParams` and writes
-//! edits back as a `HelixCommand` via egui temp data, applied in `main.rs` after
+//! edits back as a `SimCommand::Helix`, applied by `App::apply` after
 //! the UI pass.
 //!
 //! **This panel is deliberately small.** Anything a VJ reaches for mid-set —
@@ -29,12 +29,6 @@ pub struct HelixInfo {
     /// The effect's `.pfx` defaults, so "Reset to defaults" restores the preset's
     /// look rather than the hard-coded base defaults.
     pub defaults: HelixParams,
-}
-
-/// Edit emitted by the panel, applied to the active effect in `main.rs`.
-#[derive(Clone, Default)]
-pub struct HelixCommand {
-    pub params: HelixParams,
 }
 
 pub fn draw_helix_panel(ui: &mut Ui, info: &HelixInfo) {
@@ -169,8 +163,6 @@ pub fn draw_helix_panel(ui: &mut Ui, info: &HelixInfo) {
     }
 
     if changed {
-        ui.ctx().data_mut(|d| {
-            d.insert_temp(egui::Id::new("helix_cmd"), HelixCommand { params: p });
-        });
+        crate::commands::send(ui.ctx(), crate::commands::SimCommand::Helix(p));
     }
 }

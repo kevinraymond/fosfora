@@ -1,8 +1,8 @@
 # Counts that may only go down. `cargo ratchet` checks them, and
 # `cargo ratchet --update` lowers them. See xtask/src/ratchet.rs for what
 # each one counts.
-insert_temp = 116
-remove_temp = 35
+insert_temp = 94
+remove_temp = 31
 result_string = 120
 long_functions = 102
 allow_dead_code = 128

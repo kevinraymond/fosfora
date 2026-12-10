@@ -280,6 +280,8 @@ pub struct App {
     webcam_access_pending: Option<(crossbeam_channel::Receiver<bool>, String)>,
     /// The file dialog for a new media layer, while it is open.
     pub(crate) media_dialog: Option<crossbeam_channel::Receiver<std::path::PathBuf>>,
+    /// The obstacle picture or model dialog, while it is open.
+    pub(crate) obstacle_dialog: Option<crossbeam_channel::Receiver<std::path::PathBuf>>,
     // Particle source loader (background image/video decode)
     pub particle_source_loader: crate::gpu::particle::ParticleSourceLoader,
     /// Background Gaussian-splat scene loader (#1800): decodes .ply/.splat off
@@ -730,6 +732,7 @@ impl App {
             #[cfg(all(target_os = "macos", feature = "webcam"))]
             webcam_access_pending: None,
             media_dialog: None,
+            obstacle_dialog: None,
             particle_source_loader: crate::gpu::particle::ParticleSourceLoader::new(),
             splat_loader: crate::gpu::particle::SplatSceneLoader::new(),
             splat_demo_download: None,
