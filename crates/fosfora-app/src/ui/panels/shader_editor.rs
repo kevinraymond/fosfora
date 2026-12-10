@@ -7,6 +7,7 @@ use egui::{
 };
 use egui_code_editor::{ColorTheme, Syntax, Token, TokenType};
 
+use crate::commands::{self, EffectCommand};
 use crate::ui::theme::colors::theme_colors;
 
 /// Which file type is currently active in the editor.
@@ -479,9 +480,7 @@ pub fn draw_shader_editor(ctx: &egui::Context, state: &mut ShaderEditorState) ->
                         .corner_radius(CornerRadius::same(3)),
                     );
                     if save_btn.clicked() {
-                        ctx.data_mut(|d| {
-                            d.insert_temp(Id::new("shader_editor_save"), true);
-                        });
+                        commands::send(ctx, EffectCommand::SaveEditor);
                     }
                     save_btn.on_hover_text("Ctrl+S");
 
@@ -664,9 +663,7 @@ pub fn draw_shader_editor(ctx: &egui::Context, state: &mut ShaderEditorState) ->
     let ctrl_s =
         ctx.input(|i| i.key_pressed(Key::S) && i.modifiers.matches_exact(Modifiers::COMMAND));
     if ctrl_s && (state.is_dirty() || state.paired_is_dirty()) {
-        ctx.data_mut(|d| {
-            d.insert_temp(Id::new("shader_editor_save"), true);
-        });
+        commands::send(ctx, EffectCommand::SaveEditor);
     }
 
     // Handle Esc to close
@@ -728,14 +725,12 @@ pub fn draw_new_effect_prompt(ctx: &egui::Context, state: &mut ShaderEditorState
                     || (enter_pressed && name_valid)
                 {
                     let name = state.new_effect_name.trim().to_string();
-                    let signal = if state.copy_builtin_mode {
-                        "create_copy_effect"
+                    let command = if state.copy_builtin_mode {
+                        EffectCommand::Copy(name)
                     } else {
-                        "create_new_effect"
+                        EffectCommand::Create(name)
                     };
-                    ctx.data_mut(|d| {
-                        d.insert_temp(Id::new(signal), name);
-                    });
+                    commands::send(ctx, command);
                     state.new_effect_prompt = false;
                     state.new_effect_name.clear();
                     state.copy_builtin_mode = false;

@@ -347,13 +347,13 @@ pub fn send<T: 'static + Clone + Send + Sync>(ui: &Ui, key: &str, value: T) {
         .data_mut(|d| d.insert_temp(egui::Id::new(key), value));
 }
 
-/// A text field that sends `key` with its text when it loses focus with a
-/// change, as the stream names do.
+/// A text field that gives its text when it loses focus with a change, as
+/// the stream names do.
 #[cfg_attr(
     not(any(feature = "ndi", feature = "spout", feature = "syphon")),
     allow(dead_code)
 )]
-pub fn name_field(ui: &mut Ui, id: &str, current: &str, key: &str) {
+pub fn name_field(ui: &mut Ui, id: &str, current: &str) -> Option<String> {
     let draft_id = egui::Id::new(id);
     let mut text: String = ui
         .ctx()
@@ -365,11 +365,11 @@ pub fn name_field(ui: &mut Ui, id: &str, current: &str, key: &str) {
             .font(egui::FontId::proportional(LABEL_SIZE)),
     );
     if resp.lost_focus() {
-        if text != current {
-            send(ui, key, text.clone());
-        }
         ui.ctx().data_mut(|d| d.remove_temp::<String>(draft_id));
-    } else if resp.has_focus() {
+        return (text != current).then_some(text);
+    }
+    if resp.has_focus() {
         ui.ctx().data_mut(|d| d.insert_temp(draft_id, text));
     }
+    None
 }

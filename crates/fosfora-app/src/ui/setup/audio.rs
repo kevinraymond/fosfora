@@ -6,6 +6,7 @@ use egui::{RichText, Ui};
 use super::kit::{self, Status};
 use crate::audio::input_level::{TRIM_MAX_DB, TRIM_MIN_DB};
 use crate::audio::{AudioSystem, METER_FLOOR_DB, SYNC_OFFSET_MAX_MS, SYNC_OFFSET_MIN_MS};
+use crate::commands::{self, SettingsCommand};
 use crate::settings::BandScale;
 use crate::ui::panels::audio_panel as ap;
 use crate::ui::shell::ShellState;
@@ -53,7 +54,7 @@ pub fn page(ui: &mut Ui, s: &mut ShellState<'_>) {
         }
         // Persist once per adjustment, not every drag frame.
         if r.drag_stopped() || (r.changed() && !r.dragged()) {
-            kit::send(ui, "set_input_trim", db);
+            commands::send(ui.ctx(), SettingsCommand::InputTrim(db));
         }
     });
     kit::row_help(
@@ -73,7 +74,7 @@ pub fn page(ui: &mut Ui, s: &mut ShellState<'_>) {
             )
             .changed()
         {
-            kit::send(ui, "set_auto_reconnect", on);
+            commands::send(ui.ctx(), SettingsCommand::AutoReconnect(on));
         }
         kit::help(
             ui,
@@ -98,7 +99,7 @@ pub fn page(ui: &mut Ui, s: &mut ShellState<'_>) {
             &names,
             cur,
         ) {
-            kit::send(ui, "set_band_scale", BandScale::ALL[i]);
+            commands::send(ui.ctx(), SettingsCommand::BandScale(BandScale::ALL[i]));
         }
     });
     kit::row_help(
@@ -167,7 +168,7 @@ fn sync_offset_row(ui: &mut Ui, audio: &AudioSystem) {
                 .set_sync_offset_ms(ms);
         }
         if r.drag_stopped() || (r.changed() && !r.dragged()) {
-            kit::send(ui, "set_sync_offset", ms);
+            commands::send(ui.ctx(), SettingsCommand::SyncOffset(ms));
         }
     });
     kit::row_help(

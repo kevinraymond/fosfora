@@ -105,7 +105,7 @@ pub struct HelixSlice {
 /// `.pfx` definition at load and edited live from the Helix panel. Embeds a
 /// [`VolumetricParams`] for the reused camera / palette / marcher controls, the
 /// same way [`crate::gpu::lattice::LatticeParams`] does.
-#[derive(Debug, Copy, Clone, Serialize, Deserialize)]
+#[derive(Debug, Copy, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HelixParams {
     /// Camera / palette / look — reuses the R3 marcher's tunables.

@@ -16,6 +16,7 @@ use std::fmt::Write as _;
 
 use egui::{Color32, RichText, Sense, Stroke, TextureId, Ui, UiBuilder, Vec2};
 
+use crate::commands::{self, LayerCommand, MediaCommand};
 use crate::gpu::layer::{ChainBadge, LayerInfo};
 use crate::gpu::layer_thumbs::{LayerThumbs, ThumbKind};
 use crate::ui::panels::catalog_panel::{self, CatalogDrop, EffectDrag};
@@ -53,7 +54,7 @@ pub fn show_master_in_inspector(ctx: &egui::Context) {
 /// Select layer `i` and show it in the inspector.
 pub fn select_layer(ctx: &egui::Context, i: usize) {
     select_master(ctx, false);
-    ctx.data_mut(|d| d.insert_temp(egui::Id::new("select_layer"), i));
+    commands::send(ctx, LayerCommand::Select(i));
 }
 
 /// Which picture the rows show.
@@ -314,12 +315,13 @@ pub fn draw_stack(
                         .on_hover_text(tip)
                         .clicked()
                     {
-                        ui.ctx().data_mut(|d| {
-                            d.insert_temp(
-                                egui::Id::new("layer_toggle_enable"),
-                                (i, !layer.enabled),
-                            );
-                        });
+                        commands::send(
+                            ui.ctx(),
+                            LayerCommand::SetEnabled {
+                                layer: i,
+                                enabled: !layer.enabled,
+                            },
+                        );
                     }
                 });
             },
@@ -522,9 +524,6 @@ fn flow_line(ui: &mut Ui, text: &str) {
 
 fn row_menu(ui: &mut Ui, layers: &[LayerInfo], i: usize) {
     let layer = &layers[i];
-    let send = |ui: &Ui, key: &'static str, v: (usize, bool)| {
-        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(key), v));
-    };
 
     // Rename in place: the field edits a draft, Enter or the button commits.
     let draft_id = egui::Id::new("v2_rename_draft").with(i);
@@ -539,8 +538,13 @@ fn row_menu(ui: &mut Ui, layers: &[LayerInfo], i: usize) {
         if commit {
             let name = draft.trim();
             let new = (!name.is_empty() && name != layer.name).then(|| name.to_string());
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(egui::Id::new("layer_rename"), (i, new)));
+            commands::send(
+                ui.ctx(),
+                LayerCommand::Rename {
+                    layer: i,
+                    name: new,
+                },
+            );
             ui.ctx().data_mut(|d| d.remove_temp::<String>(draft_id));
             ui.close();
         } else {
@@ -554,8 +558,7 @@ fn row_menu(ui: &mut Ui, layers: &[LayerInfo], i: usize) {
         .add_enabled(i > 0 && !layer.pinned, egui::Button::new("Move up"))
         .clicked()
     {
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(egui::Id::new("layer_move"), (i, i - 1)));
+        commands::send(ui.ctx(), LayerCommand::Move { from: i, to: i - 1 });
         ui.close();
     }
     if ui
@@ -565,8 +568,7 @@ fn row_menu(ui: &mut Ui, layers: &[LayerInfo], i: usize) {
         )
         .clicked()
     {
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(egui::Id::new("layer_move"), (i, i + 1)));
+        commands::send(ui.ctx(), LayerCommand::Move { from: i, to: i + 1 });
         ui.close();
     }
     ui.separator();
@@ -575,7 +577,13 @@ fn row_menu(ui: &mut Ui, layers: &[LayerInfo], i: usize) {
         .on_hover_text("A locked layer ignores edits and is kept when a preset loads")
         .clicked()
     {
-        send(ui, "layer_toggle_lock", (i, !layer.locked));
+        commands::send(
+            ui.ctx(),
+            LayerCommand::SetLocked {
+                layer: i,
+                locked: !layer.locked,
+            },
+        );
         ui.close();
     }
     if ui
@@ -587,7 +595,13 @@ fn row_menu(ui: &mut Ui, layers: &[LayerInfo], i: usize) {
         .on_hover_text("A pinned layer cannot be moved up or down")
         .clicked()
     {
-        send(ui, "layer_toggle_pin", (i, !layer.pinned));
+        commands::send(
+            ui.ctx(),
+            LayerCommand::SetPinned {
+                layer: i,
+                pinned: !layer.pinned,
+            },
+        );
         ui.close();
     }
     if ui
@@ -598,8 +612,7 @@ fn row_menu(ui: &mut Ui, layers: &[LayerInfo], i: usize) {
         .on_disabled_hover_text(crate::ui::tour::NOT_DURING)
         .clicked()
     {
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(egui::Id::new("open_trama_on_layer"), i));
+        commands::send(ui.ctx(), LayerCommand::OpenTramaOnLayer(i));
         ui.close();
     }
     ui.separator();
@@ -610,8 +623,7 @@ fn row_menu(ui: &mut Ui, layers: &[LayerInfo], i: usize) {
         )
         .clicked()
     {
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(egui::Id::new("remove_layer"), i));
+        commands::send(ui.ctx(), LayerCommand::Remove(i));
         ui.close();
     }
 }
@@ -631,16 +643,14 @@ fn add_buttons(ui: &mut Ui, count: usize) {
             .on_hover_text("Add a layer running an effect")
             .on_disabled_hover_text(&full);
         if b.clicked() {
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(egui::Id::new("add_layer"), true));
+            commands::send(ui.ctx(), LayerCommand::Add);
         }
         let b = ui
             .add_enabled(can_add, egui::Button::new("+ Media layer"))
             .on_hover_text("Add an image, GIF or video layer")
             .on_disabled_hover_text(&full);
         if b.clicked() {
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(egui::Id::new("add_media_layer"), true));
+            commands::send(ui.ctx(), MediaCommand::AddLayer);
         }
         #[cfg(feature = "webcam")]
         {
@@ -649,12 +659,7 @@ fn add_buttons(ui: &mut Ui, count: usize) {
                 .on_hover_text("Add a live camera layer")
                 .on_disabled_hover_text(&full);
             if b.clicked() {
-                let device_idx: u32 = ui
-                    .ctx()
-                    .data(|d| d.get_temp(egui::Id::new("webcam_default_device")))
-                    .unwrap_or(0);
-                ui.ctx()
-                    .data_mut(|d| d.insert_temp(egui::Id::new("add_webcam_layer"), device_idx));
+                commands::send(ui.ctx(), MediaCommand::AddWebcamLayer);
             }
         }
 
@@ -686,14 +691,12 @@ fn clear_all(ui: &mut Ui, count: usize, touring: bool) {
         .on_hover_text("Replace every layer with the starting stack: an empty layer over the F")
         .clicked()
     {
-        ui.ctx().data_mut(|d| {
-            if armed {
-                d.insert_temp(egui::Id::new("clear_all_layers"), true);
-                d.remove_temp::<f64>(armed_id);
-            } else {
-                d.insert_temp(armed_id, now);
-            }
-        });
+        if armed {
+            commands::send(ui.ctx(), LayerCommand::ClearAll);
+            ui.ctx().data_mut(|d| d.remove_temp::<f64>(armed_id));
+        } else {
+            ui.ctx().data_mut(|d| d.insert_temp(armed_id, now));
+        }
     }
     if armed {
         ui.ctx().request_repaint();

@@ -76,16 +76,19 @@ mod tests {
     use super::*;
     use crate::bindings::types::BindingTarget;
 
-    /// The scene-transport actions are dispatched by `main.rs` and the headless
-    /// renderer as an exhaustive match on [`TransportAction`]; pin that `main.rs`
-    /// still names every variant, so a new action cannot be added to the enum
-    /// and wired only into the headless path.
+    /// The scene-transport actions are dispatched by the desktop frontend and
+    /// the headless renderer as an exhaustive match on [`TransportAction`]; pin
+    /// that the frontend still names every variant, so a new action cannot be
+    /// added to the enum and wired only into the headless path.
     #[test]
-    fn main_dispatches_every_transport_action() {
-        const MAIN_RS: &str = include_str!("../main.rs");
+    fn the_frontend_dispatches_every_transport_action() {
+        const REQUESTS_RS: &str = include_str!("../frontend/requests.rs");
         for action in TransportAction::ALL {
             let arm = format!("TransportAction::{action:?} =>");
-            assert!(MAIN_RS.contains(&arm), "main.rs has no `{arm}` arm");
+            assert!(
+                REQUESTS_RS.contains(&arm),
+                "frontend/requests.rs has no `{arm}` arm"
+            );
         }
     }
 
