@@ -461,8 +461,7 @@ pub fn draw_particle_panel(ui: &mut Ui, info: &ParticleInfo) {
                         .color(tc.text_secondary),
                 );
                 if ui.small_button("Cancel").clicked() {
-                    ui.ctx()
-                        .data_mut(|d| d.insert_temp(egui::Id::new("cancel_source_load"), l.index));
+                    commands::send(ui.ctx(), ParticleCommand::CancelSourceLoad(l.index));
                 }
             });
             ui.ctx().request_repaint();

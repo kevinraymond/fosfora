@@ -8,7 +8,6 @@ use fosfora_app::depth;
 use fosfora_app::effect;
 use fosfora_app::gpu;
 use fosfora_app::headless;
-use fosfora_app::media;
 use fosfora_app::midi;
 #[cfg(feature = "ndi")]
 use fosfora_app::ndi;
@@ -39,7 +38,6 @@ use effect::loader::EffectLoader;
 struct FosforaApp {
     app: Option<App>,
     window: Option<Arc<Window>>,
-    file_dialog_rx: Option<Receiver<PathBuf>>,
     obstacle_dialog_rx: Option<Receiver<PathBuf>>,
     /// Debounced param save: (effect_index, last_change_time)
     param_save_pending: Option<(usize, std::time::Instant)>,
@@ -56,7 +54,6 @@ impl FosforaApp {
         Self {
             app: None,
             window: None,
-            file_dialog_rx: None,
             obstacle_dialog_rx: None,
             param_save_pending: None,
             init_failed: false,
@@ -633,7 +630,7 @@ impl ApplicationHandler for FosforaApp {
                                 let video_available = cfg!(feature = "video") && {
                                     #[cfg(feature = "video")]
                                     {
-                                        crate::media::video::ffmpeg_available()
+                                        fosfora_app::media::video::ffmpeg_available()
                                     }
                                     #[cfg(not(feature = "video"))]
                                     {
@@ -2156,77 +2153,17 @@ impl ApplicationHandler for FosforaApp {
                     }
                 }
 
-                // Handle media layer signals
-                let add_media: Option<bool> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("add_media_layer")));
-                if add_media.is_some() && self.file_dialog_rx.is_none() {
-                    let (tx, rx) = crossbeam_channel::bounded(1);
-                    self.file_dialog_rx = Some(rx);
-                    std::thread::Builder::new()
-                        .name("file-dialog".into())
-                        .spawn(move || {
-                            #[allow(unused_mut)]
-                            let mut dialog = rfd::FileDialog::new();
-                            #[cfg(feature = "video")]
-                            {
-                                if crate::media::video::ffmpeg_available() {
-                                    let image_exts: &[&str] =
-                                        &["png", "jpg", "jpeg", "gif", "bmp", "webp"];
-                                    let video_exts = crate::media::decoder::VIDEO_EXTENSIONS;
-                                    let all: Vec<&str> = image_exts
-                                        .iter()
-                                        .copied()
-                                        .chain(video_exts.iter().copied())
-                                        .collect();
-                                    dialog = dialog
-                                        .add_filter("All Media", &all)
-                                        .add_filter("Images", image_exts)
-                                        .add_filter("Video", video_exts);
-                                } else {
-                                    dialog = dialog.add_filter(
-                                        "Images",
-                                        &["png", "jpg", "jpeg", "gif", "bmp", "webp"],
-                                    );
-                                }
-                            }
-                            #[cfg(not(feature = "video"))]
-                            {
-                                dialog = dialog.add_filter(
-                                    "Images",
-                                    &["png", "jpg", "jpeg", "gif", "bmp", "webp"],
-                                );
-                            }
-                            if let Some(path) = dialog.pick_file() {
-                                let _ = tx.send(path);
-                            }
-                        })
-                        .ok();
+                // Media and camera layer requests from the interface.
+                for command in commands::take_where(&app.egui_overlay.context(), |c| {
+                    matches!(c, UiCommand::Media(_))
+                }) {
+                    app.apply(command);
                 }
 
                 // Media decoding for new layers: add the finished ones, and
                 // tell the panels how far the rest have got.
                 if app.poll_media_loads() > 0 {
                     app.preset_store.mark_dirty();
-                }
-                let cancel_load: Option<usize> = app.egui_overlay.context().data_mut(|d| {
-                    let id = egui::Id::new("cancel_media_load");
-                    let v = d.get_temp(id);
-                    d.remove::<usize>(id);
-                    v
-                });
-                if let Some(i) = cancel_load {
-                    app.cancel_media_load(i);
-                }
-                let cancel_source: Option<usize> = app.egui_overlay.context().data_mut(|d| {
-                    let id = egui::Id::new("cancel_source_load");
-                    let v = d.get_temp(id);
-                    d.remove::<usize>(id);
-                    v
-                });
-                if let Some(i) = cancel_source {
-                    app.particle_source_loader.cancel(i);
                 }
                 let loading: Vec<crate::ui::panels::media_panel::MediaLoading> = app
                     .media_loads
@@ -2237,185 +2174,8 @@ impl ApplicationHandler for FosforaApp {
                     d.insert_temp(egui::Id::new("media_loading"), std::sync::Arc::new(loading));
                 });
 
-                // Drain file dialog result (non-blocking)
-                if let Some(ref rx) = self.file_dialog_rx {
-                    match rx.try_recv() {
-                        Ok(path) => {
-                            app.start_media_layer(path);
-                            self.file_dialog_rx = None;
-                        }
-                        Err(crossbeam_channel::TryRecvError::Disconnected) => {
-                            // Dialog was cancelled (sender dropped without sending)
-                            self.file_dialog_rx = None;
-                        }
-                        Err(crossbeam_channel::TryRecvError::Empty) => {
-                            // Still open, keep waiting
-                        }
-                    }
-                }
-
-                // Handle webcam layer signals
-                #[cfg(feature = "webcam")]
-                {
-                    // Store default device index in egui temp data for layer panel
-                    app.egui_overlay.context().data_mut(|d| {
-                        d.insert_temp(
-                            egui::Id::new("webcam_default_device"),
-                            app.webcam_device_index,
-                        );
-                    });
-
-                    let add_webcam: Option<u32> = app
-                        .egui_overlay
-                        .context()
-                        .data_mut(|d| d.remove_temp(egui::Id::new("add_webcam_layer")));
-                    if add_webcam.is_some() {
-                        // Listed afresh, so a camera plugged in (or a virtual
-                        // camera started) since launch can be added.
-                        app.refresh_webcam_devices();
-                        match app.webcam_for_new_layer() {
-                            Some(name) => {
-                                app.add_webcam_layer(&name);
-                                app.preset_store.mark_dirty();
-                            }
-                            None => {
-                                app.status_error =
-                                    Some(("No camera found".into(), std::time::Instant::now()));
-                            }
-                        }
-                    }
-
-                    // Switch the camera the active webcam layer shows. Other
-                    // layers keep theirs: each camera has its own capture.
-                    let switch_device: Option<u32> = app
-                        .egui_overlay
-                        .context()
-                        .data_mut(|d| d.remove_temp(egui::Id::new("switch_webcam_device")));
-                    if let Some(new_idx) = switch_device {
-                        let started = app
-                            .webcam_device_name(new_idx)
-                            .ok_or_else(|| "Camera is no longer connected".to_string())
-                            .and_then(|name| app.ensure_webcam(&name).map(|_| name));
-                        match started {
-                            Ok(device_name) => {
-                                if let Some(m) = app
-                                    .layer_stack
-                                    .active_mut()
-                                    .and_then(|l| l.as_media_mut())
-                                    .filter(|m| m.is_live())
-                                {
-                                    m.set_live_device(&device_name);
-                                }
-                                // The pick becomes the default camera too,
-                                // unless that would move a particle source
-                                // or an obstacle to another camera.
-                                if !app.default_webcam_in_use() {
-                                    app.set_default_webcam(new_idx);
-                                }
-                                app.cleanup_webcam_if_unused();
-                                app.preset_store.mark_dirty();
-                            }
-                            Err(e) => {
-                                log::error!("Failed to switch webcam device: {e}");
-                                app.status_error = Some((
-                                    format!("Camera failed: {e}"),
-                                    std::time::Instant::now(),
-                                ));
-                                app.refresh_webcam_devices();
-                            }
-                        }
-                    }
-
-                    let webcam_mirror: Option<bool> = app
-                        .egui_overlay
-                        .context()
-                        .data_mut(|d| d.remove_temp(egui::Id::new("webcam_mirror")));
-                    if let Some(mirror) = webcam_mirror {
-                        if let Some(layer) = app.layer_stack.active_mut() {
-                            if let Some(m) = layer.as_media_mut() {
-                                m.set_mirror(&app.gpu.queue, mirror);
-                            }
-                        }
-                    }
-
-                    let webcam_disconnect: Option<bool> = app
-                        .egui_overlay
-                        .context()
-                        .data_mut(|d| d.remove_temp(egui::Id::new("webcam_disconnect")));
-                    if webcam_disconnect.is_some() {
-                        // Remove the active webcam layer; its camera stops
-                        // unless another layer shows it too.
-                        let active = app.layer_stack.active_layer;
-                        app.remove_layer(active);
-                        app.sync_active_layer();
-                        app.cleanup_webcam_if_unused();
-                        app.preset_store.mark_dirty();
-                    }
-                }
-
-                // Handle media transport signals
-                let play_pause: Option<bool> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("media_play_pause")));
-                if play_pause.is_some() {
-                    if let Some(layer) = app.layer_stack.active_mut() {
-                        if let Some(m) = layer.as_media_mut() {
-                            m.transport.playing = !m.transport.playing;
-                        }
-                    }
-                }
-                let media_loop: Option<bool> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("media_loop")));
-                if let Some(looping) = media_loop {
-                    if let Some(layer) = app.layer_stack.active_mut() {
-                        if let Some(m) = layer.as_media_mut() {
-                            m.transport.looping = looping;
-                        }
-                    }
-                }
-                let media_speed: Option<f32> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("media_speed")));
-                if let Some(speed) = media_speed {
-                    if let Some(layer) = app.layer_stack.active_mut() {
-                        if let Some(m) = layer.as_media_mut() {
-                            m.transport.speed = speed;
-                        }
-                    }
-                }
-                let media_direction: Option<u8> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("media_direction")));
-                if let Some(dir) = media_direction {
-                    if let Some(layer) = app.layer_stack.active_mut() {
-                        if let Some(m) = layer.as_media_mut() {
-                            m.transport.direction = match dir {
-                                0 => crate::media::types::PlayDirection::Forward,
-                                1 => crate::media::types::PlayDirection::Reverse,
-                                2 => crate::media::types::PlayDirection::PingPong,
-                                _ => crate::media::types::PlayDirection::Forward,
-                            };
-                        }
-                    }
-                }
-
-                // Handle media seek signal (video scrubber)
-                let media_seek: Option<f64> = app
-                    .egui_overlay
-                    .context()
-                    .data_mut(|d| d.remove_temp(egui::Id::new("media_seek")));
-                if let Some(secs) = media_seek {
-                    if let Some(layer) = app.layer_stack.active_mut() {
-                        if let Some(m) = layer.as_media_mut() {
-                            m.seek_to_secs(secs);
-                        }
-                    }
-                }
+                // The media file dialog's answer, when it has one.
+                app.poll_media_dialog();
 
                 // Particle and morph requests from the interface.
                 for command in commands::take_where(&app.egui_overlay.context(), |c| {

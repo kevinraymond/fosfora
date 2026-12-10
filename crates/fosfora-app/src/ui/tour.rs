@@ -35,7 +35,9 @@ use egui::{Align2, Area, Context, Id, Order, Pos2, Rect, RichText, Sense, Ui, Ve
 
 use super::theme::colors::theme_colors;
 use super::theme::tokens::{BODY_SIZE, SMALL_SIZE};
-use crate::commands::{self, LayerCommand, PresetCommand, SettingsCommand, UiCommand};
+use crate::commands::{
+    self, LayerCommand, MediaCommand, PresetCommand, SettingsCommand, UiCommand,
+};
 
 /// A part of the interface a tour can point at.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -652,7 +654,6 @@ pub fn gate(ctx: &Context) {
         for key in LEAVING_BOOL {
             d.remove::<bool>(Id::new(key));
         }
-        d.remove::<u32>(Id::new(LEAVING_U32));
         d.remove::<(usize, String)>(Id::new(LEAVING_PARAM));
     });
     drop(commands::take_where(ctx, leaves_the_view));
@@ -667,19 +668,18 @@ fn leaves_the_view(command: &UiCommand) -> bool {
             | UiCommand::Layer(
                 L::Add | L::Remove(_) | L::ClearAll | L::OpenTramaOnMaster | L::OpenTramaOnLayer(_)
             )
+            | UiCommand::Media(MediaCommand::AddLayer | MediaCommand::AddWebcamLayer)
     )
 }
 
 /// The requests [`gate`] drops, by the type each is sent as.
-const LEAVING_BOOL: [&str; 6] = [
+const LEAVING_BOOL: [&str; 5] = [
     "open_binding_matrix",
     "new_effect_prompt",
     "copy_builtin_prompt",
     "open_shader_editor",
     "request_hide_overlay",
-    "add_media_layer",
 ];
-const LEAVING_U32: &str = "add_webcam_layer";
 /// A control's Bind: (layer, control name).
 const LEAVING_PARAM: &str = "bind_param";
 
@@ -691,7 +691,6 @@ pub(crate) fn leaving_requested(ctx: &Context) -> Option<&'static str> {
         LEAVING_BOOL
             .into_iter()
             .find(|k| d.get_temp::<bool>(Id::new(*k)).is_some())
-            .or_else(|| d.get_temp::<u32>(Id::new(LEAVING_U32)).map(|_| LEAVING_U32))
             .or_else(|| {
                 d.get_temp::<(usize, String)>(Id::new(LEAVING_PARAM))
                     .map(|_| LEAVING_PARAM)
@@ -1371,6 +1370,8 @@ mod tests {
         });
         commands::send(&h.ctx, PresetCommand::Load(1));
         commands::send(&h.ctx, LayerCommand::OpenTramaOnLayer(0));
+        commands::send(&h.ctx, MediaCommand::AddLayer);
+        commands::send(&h.ctx, MediaCommand::AddWebcamLayer);
         h.settle(1);
         assert_eq!(leaving_requested(&h.ctx), None);
         // Asked of the queue itself, not through the gate's own list.

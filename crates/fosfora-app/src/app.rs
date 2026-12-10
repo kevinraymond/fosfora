@@ -278,6 +278,8 @@ pub struct App {
     /// device to add once it is yes (GH #212).
     #[cfg(all(target_os = "macos", feature = "webcam"))]
     webcam_access_pending: Option<(crossbeam_channel::Receiver<bool>, String)>,
+    /// The file dialog for a new media layer, while it is open.
+    pub(crate) media_dialog: Option<crossbeam_channel::Receiver<std::path::PathBuf>>,
     // Particle source loader (background image/video decode)
     pub particle_source_loader: crate::gpu::particle::ParticleSourceLoader,
     /// Background Gaussian-splat scene loader (#1800): decodes .ply/.splat off
@@ -727,6 +729,7 @@ impl App {
             use_ffmpeg_webcam,
             #[cfg(all(target_os = "macos", feature = "webcam"))]
             webcam_access_pending: None,
+            media_dialog: None,
             particle_source_loader: crate::gpu::particle::ParticleSourceLoader::new(),
             splat_loader: crate::gpu::particle::SplatSceneLoader::new(),
             splat_demo_download: None,

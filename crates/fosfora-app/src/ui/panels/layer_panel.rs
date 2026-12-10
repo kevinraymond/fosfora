@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use egui::{Color32, CornerRadius, Rect, RichText, Stroke, StrokeKind, Ui, Vec2};
 
-use crate::commands::{self, LayerCommand};
+use crate::commands::{self, LayerCommand, MediaCommand};
 use crate::gpu::layer::{BlendMode, LayerInfo};
 use crate::ui::theme::colors::theme_colors;
 use crate::ui::theme::tokens::*;
@@ -1045,8 +1045,7 @@ pub fn draw_layer_panel(
 
         let media_btn = type_btn(ui, "+ Media", TYPE_COLOR_MEDIA, can_add, btn_width);
         if media_btn.clicked() {
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(egui::Id::new("add_media_layer"), true));
+            commands::send(ui.ctx(), MediaCommand::AddLayer);
         }
         if can_add {
             media_btn.on_hover_text("Add an image/GIF layer (max 8)");
@@ -1058,13 +1057,7 @@ pub fn draw_layer_panel(
         {
             let webcam_btn = type_btn(ui, "+ Webcam", TYPE_COLOR_WEBCAM, can_add, btn_width);
             if webcam_btn.clicked() {
-                // Use stored default webcam device index, fallback to 0
-                let device_idx: u32 = ui
-                    .ctx()
-                    .data(|d| d.get_temp(egui::Id::new("webcam_default_device")))
-                    .unwrap_or(0);
-                ui.ctx()
-                    .data_mut(|d| d.insert_temp(egui::Id::new("add_webcam_layer"), device_idx));
+                commands::send(ui.ctx(), MediaCommand::AddWebcamLayer);
             }
             if can_add {
                 webcam_btn.on_hover_text("Add a live webcam layer (max 8)");

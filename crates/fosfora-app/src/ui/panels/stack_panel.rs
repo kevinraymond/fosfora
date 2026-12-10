@@ -16,7 +16,7 @@ use std::fmt::Write as _;
 
 use egui::{Color32, RichText, Sense, Stroke, TextureId, Ui, UiBuilder, Vec2};
 
-use crate::commands::{self, LayerCommand};
+use crate::commands::{self, LayerCommand, MediaCommand};
 use crate::gpu::layer::{ChainBadge, LayerInfo};
 use crate::gpu::layer_thumbs::{LayerThumbs, ThumbKind};
 use crate::ui::panels::catalog_panel::{self, CatalogDrop, EffectDrag};
@@ -650,8 +650,7 @@ fn add_buttons(ui: &mut Ui, count: usize) {
             .on_hover_text("Add an image, GIF or video layer")
             .on_disabled_hover_text(&full);
         if b.clicked() {
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(egui::Id::new("add_media_layer"), true));
+            commands::send(ui.ctx(), MediaCommand::AddLayer);
         }
         #[cfg(feature = "webcam")]
         {
@@ -660,12 +659,7 @@ fn add_buttons(ui: &mut Ui, count: usize) {
                 .on_hover_text("Add a live camera layer")
                 .on_disabled_hover_text(&full);
             if b.clicked() {
-                let device_idx: u32 = ui
-                    .ctx()
-                    .data(|d| d.get_temp(egui::Id::new("webcam_default_device")))
-                    .unwrap_or(0);
-                ui.ctx()
-                    .data_mut(|d| d.insert_temp(egui::Id::new("add_webcam_layer"), device_idx));
+                commands::send(ui.ctx(), MediaCommand::AddWebcamLayer);
             }
         }
 

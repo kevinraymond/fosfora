@@ -35,6 +35,9 @@ pub enum ParticleCommand {
     UseWebcam(Option<String>),
     /// A video source's transport.
     Video(VideoTransport),
+    /// Stop a source decode that has not finished, by the number the loader
+    /// gave it.
+    CancelSourceLoad(usize),
 }
 
 /// One simulation setting with its new value.
@@ -130,6 +133,7 @@ pub(super) fn apply(app: &mut App, command: ParticleCommand) {
         }
         ParticleCommand::UseWebcam(device) => use_webcam(app, device),
         ParticleCommand::Video(transport) => video(app, transport),
+        ParticleCommand::CancelSourceLoad(index) => app.particle_source_loader.cancel(index),
     }
 }
 

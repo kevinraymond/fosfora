@@ -13,6 +13,7 @@
 mod layer;
 #[cfg(feature = "link")]
 mod link;
+mod media;
 mod morph;
 mod output;
 mod particle;
@@ -24,6 +25,7 @@ mod settings;
 pub use layer::LayerCommand;
 #[cfg(feature = "link")]
 pub use link::LinkCommand;
+pub use media::MediaCommand;
 pub use morph::MorphCommand;
 pub use output::{OutputCommand, Stream};
 pub use particle::{ParticleCommand, ParticleSetting, VideoTransport};
@@ -40,6 +42,7 @@ pub enum UiCommand {
     Layer(LayerCommand),
     #[cfg(feature = "link")]
     Link(LinkCommand),
+    Media(MediaCommand),
     Morph(MorphCommand),
     Output(OutputCommand),
     Particle(ParticleCommand),
@@ -95,6 +98,7 @@ impl App {
             UiCommand::Layer(c) => layer::apply(self, c),
             #[cfg(feature = "link")]
             UiCommand::Link(c) => link::apply(self, c),
+            UiCommand::Media(c) => media::apply(self, c),
             UiCommand::Morph(c) => morph::apply(self, c),
             UiCommand::Output(c) => output::apply(self, c),
             UiCommand::Particle(c) => particle::apply(self, c),
