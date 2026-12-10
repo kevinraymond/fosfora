@@ -4,7 +4,7 @@
 insert_temp = 87
 remove_temp = 26
 result_string = 120
-long_functions = 102
+long_functions = 101
 allow_dead_code = 128
 allow_too_many_arguments = 35
 allow_other = 28

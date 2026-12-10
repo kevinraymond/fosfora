@@ -56,6 +56,8 @@ mod loaders;
 mod param_save;
 #[path = "frontend/requests.rs"]
 mod requests;
+#[path = "frontend/snapshots.rs"]
+mod snapshots;
 #[path = "frontend/triggers.rs"]
 mod triggers;
 
