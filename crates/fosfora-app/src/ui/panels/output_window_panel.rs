@@ -6,6 +6,7 @@
 //! so a click here leaves a request in egui data for the frame loop to pick
 //! up, the same route "Full output" takes.
 
+use crate::commands::{self, WindowCommand};
 use crate::ui::theme::tokens::SMALL_SIZE;
 use egui::Ui;
 
@@ -41,16 +42,6 @@ pub fn read(ctx: &egui::Context) -> Option<OutputWindowInfo> {
     ctx.data_mut(|d| d.get_temp::<OutputWindowInfo>(data_id()))
 }
 
-/// Requests this control leaves behind, read once per frame in `main.rs`.
-pub fn take_open_request(ctx: &egui::Context) -> Option<usize> {
-    ctx.data_mut(|d| d.remove_temp(egui::Id::new("request_output_window")))
-}
-
-pub fn take_close_request(ctx: &egui::Context) -> bool {
-    ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::new("request_close_output_window")))
-        == Some(true)
-}
-
 pub fn draw(ui: &mut Ui, info: &OutputWindowInfo) {
     let tc = theme_colors(ui.ctx());
 
@@ -63,9 +54,7 @@ pub fn draw(ui: &mut Ui, info: &OutputWindowInfo) {
             .on_hover_text("Esc closes it too, from either window")
             .clicked()
         {
-            ui.ctx().data_mut(|d| {
-                d.insert_temp(egui::Id::new("request_close_output_window"), true);
-            });
+            commands::send(ui.ctx(), WindowCommand::CloseOutput);
         }
         return;
     }
@@ -114,8 +103,6 @@ pub fn draw(ui: &mut Ui, info: &OutputWindowInfo) {
         )
         .clicked()
     {
-        ui.ctx().data_mut(|d| {
-            d.insert_temp(egui::Id::new("request_output_window"), index);
-        });
+        commands::send(ui.ctx(), WindowCommand::OpenOutput(index));
     }
 }

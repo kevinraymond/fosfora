@@ -3,6 +3,7 @@
 
 use egui::{Align2, CornerRadius, FontId, RichText, Sense, Stroke, StrokeKind, Ui};
 
+use crate::commands::{self, AppearanceCommand as Appearance};
 use crate::ui::accessibility::focus::draw_focus_ring;
 use crate::ui::theme::ThemeMode;
 use crate::ui::theme::colors::theme_colors;
@@ -11,33 +12,11 @@ use crate::ui::theme::palette::Palette;
 use crate::ui::theme::tokens::*;
 use crate::ui::widgets::rows;
 
-/// What the theme controls ask `main.rs` to do, under [`ThemeIntent::ID`].
-#[derive(Debug, Clone, PartialEq)]
-pub enum ThemeIntent {
-    Use(ThemeMode),
-    /// Save the theme in use as a new file in the themes folder, and use it.
-    SaveCopy,
-    OpenFolder,
-    /// Read the themes folder again.
-    Reload,
-}
-
-impl ThemeIntent {
-    pub const ID: &str = "theme_intent";
-
-    fn send(self, ui: &Ui) {
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(egui::Id::new(Self::ID), self));
-    }
-}
-
 /// The interface scale's range, in percent. The mockup's 80–200 %.
 pub const SCALE_MIN: u32 = 80;
 pub const SCALE_MAX: u32 = 200;
 const SCALE_STEP: u32 = 10;
 
-/// Temp-data key for a scale the user has let go of, read by `main.rs`.
-pub const SET_UI_SCALE: &str = "set_ui_scale";
 /// Temp-data key for the value under the pointer while the slider is held.
 const HELD_SCALE: &str = "appearance_scale_held";
 
@@ -90,13 +69,13 @@ fn theme_picker(ui: &mut Ui, theme: &ThemeMode) {
         for t in ThemeMode::BUILT_IN {
             let palette = t.built_in_palette().unwrap_or(Palette::GRAY);
             if theme_card(ui, &t.display_name(&[]), &palette, *theme == t, &[]).clicked() {
-                ThemeIntent::Use(t).send(ui);
+                commands::send(ui.ctx(), Appearance::UseTheme(t));
             }
         }
         for c in custom.iter() {
             let t = ThemeMode::Custom(c.stem.clone());
             if theme_card(ui, &c.name, &c.palette, *theme == t, &c.problems).clicked() {
-                ThemeIntent::Use(t).send(ui);
+                commands::send(ui.ctx(), Appearance::UseTheme(t));
             }
         }
     });
@@ -120,17 +99,17 @@ fn theme_picker(ui: &mut Ui, theme: &ThemeMode) {
             )
             .clicked()
         {
-            ThemeIntent::SaveCopy.send(ui);
+            commands::send(ui.ctx(), Appearance::SaveThemeCopy);
         }
         if ui.button("Open themes folder").clicked() {
-            ThemeIntent::OpenFolder.send(ui);
+            commands::send(ui.ctx(), Appearance::OpenThemesFolder);
         }
         if ui
             .button("Reload")
             .on_hover_text("Read the theme files again")
             .clicked()
         {
-            ThemeIntent::Reload.send(ui);
+            commands::send(ui.ctx(), Appearance::ReloadThemes);
         }
     });
     ui.label(
@@ -276,12 +255,12 @@ fn scale_row(ui: &mut Ui, scale: f32) {
         row.response.drag_stopped(),
     ) {
         ScaleEdit::Held(v) => ui.ctx().data_mut(|d| d.insert_temp(held_id, v)),
-        ScaleEdit::Apply(v) => ui.ctx().data_mut(|d| {
-            d.remove::<u32>(held_id);
+        ScaleEdit::Apply(v) => {
+            ui.ctx().data_mut(|d| d.remove::<u32>(held_id));
             if v != current {
-                d.insert_temp(egui::Id::new(SET_UI_SCALE), v as f32 / 100.0);
+                commands::send(ui.ctx(), Appearance::Scale(v as f32 / 100.0));
             }
-        }),
+        }
         ScaleEdit::None => {}
     }
 
@@ -333,12 +312,12 @@ mod tests {
         let _ = ctx.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| scale_row(ui, 1.0));
         });
-        ctx.data_mut(|d| {
-            let id = egui::Id::new(SET_UI_SCALE);
-            let v = d.get_temp(id);
-            d.remove::<f32>(id);
-            v
-        })
+        let sent = commands::take_where(ctx, |_| true);
+        match sent.as_slice() {
+            [] => None,
+            [commands::UiCommand::Appearance(Appearance::Scale(v))] => Some(*v),
+            other => panic!("unexpected commands: {other:?}"),
+        }
     }
 
     fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {

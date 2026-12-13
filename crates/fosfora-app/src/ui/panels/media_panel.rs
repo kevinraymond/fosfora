@@ -1,5 +1,6 @@
 use egui::{RichText, Ui};
 
+use crate::commands::{self, MediaCommand};
 use crate::media::types::PlayDirection;
 use crate::ui::theme::colors::theme_colors;
 use crate::ui::theme::tokens::*;
@@ -62,16 +63,12 @@ pub fn draw_media_panel(ui: &mut Ui, info: &MediaInfo) {
                 .button(RichText::new(play_label).size(SMALL_SIZE))
                 .clicked()
             {
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(egui::Id::new("media_play_pause"), true);
-                });
+                commands::send(ui.ctx(), MediaCommand::TogglePlaying);
             }
 
             let mut looping = info.looping;
             if ui.checkbox(&mut looping, "Loop").changed() {
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(egui::Id::new("media_loop"), looping);
-                });
+                commands::send(ui.ctx(), MediaCommand::Looping(looping));
             }
         });
 
@@ -91,10 +88,8 @@ pub fn draw_media_panel(ui: &mut Ui, info: &MediaInfo) {
                 );
                 if slider.changed() {
                     // Seek on every change (real-time scrubbing)
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(seek_id, Some(pos));
-                        d.insert_temp(egui::Id::new("media_seek"), pos);
-                    });
+                    ui.ctx().data_mut(|d| d.insert_temp(seek_id, Some(pos)));
+                    commands::send(ui.ctx(), MediaCommand::Seek(pos));
                 }
                 if slider.drag_stopped() {
                     // Clear drag position override
@@ -120,9 +115,7 @@ pub fn draw_media_panel(ui: &mut Ui, info: &MediaInfo) {
                     .text(""),
             );
             if slider.changed() {
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(egui::Id::new("media_speed"), speed);
-                });
+                commands::send(ui.ctx(), MediaCommand::Speed(speed));
             }
         });
 
@@ -147,17 +140,13 @@ pub fn draw_media_panel(ui: &mut Ui, info: &MediaInfo) {
                 .button(RichText::new(play_label).size(SMALL_SIZE))
                 .clicked()
             {
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(egui::Id::new("media_play_pause"), true);
-                });
+                commands::send(ui.ctx(), MediaCommand::TogglePlaying);
             }
 
             // Loop toggle
             let mut looping = info.looping;
             if ui.checkbox(&mut looping, "Loop").changed() {
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(egui::Id::new("media_loop"), looping);
-                });
+                commands::send(ui.ctx(), MediaCommand::Looping(looping));
             }
         });
 
@@ -176,9 +165,7 @@ pub fn draw_media_panel(ui: &mut Ui, info: &MediaInfo) {
                     .text(""),
             );
             if slider.changed() {
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(egui::Id::new("media_speed"), speed);
-                });
+                commands::send(ui.ctx(), MediaCommand::Speed(speed));
             }
         });
 
@@ -189,21 +176,19 @@ pub fn draw_media_panel(ui: &mut Ui, info: &MediaInfo) {
                     .size(SMALL_SIZE)
                     .color(tc.text_secondary),
             );
-            let directions: [(PlayDirection, u8, &str); 3] = [
-                (PlayDirection::Forward, 0, "Fwd"),
-                (PlayDirection::Reverse, 1, "Rev"),
-                (PlayDirection::PingPong, 2, "Ping-Pong"),
+            let directions: [(PlayDirection, &str); 3] = [
+                (PlayDirection::Forward, "Fwd"),
+                (PlayDirection::Reverse, "Rev"),
+                (PlayDirection::PingPong, "Ping-Pong"),
             ];
-            for (dir, dir_u8, label) in &directions {
+            for (dir, label) in &directions {
                 let selected = info.direction == *dir;
                 if ui
                     .selectable_label(selected, RichText::new(*label).size(SMALL_SIZE))
                     .clicked()
                     && !selected
                 {
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(egui::Id::new("media_direction"), *dir_u8);
-                    });
+                    commands::send(ui.ctx(), MediaCommand::Direction(*dir));
                 }
             }
         });
@@ -285,8 +270,7 @@ pub fn draw_loading(ui: &mut Ui) {
                     .color(tc.text_secondary),
             );
             if ui.small_button("Cancel").clicked() {
-                ui.ctx()
-                    .data_mut(|d| d.insert_temp(egui::Id::new("cancel_media_load"), i));
+                commands::send(ui.ctx(), MediaCommand::CancelLoad(i));
             }
         });
     }

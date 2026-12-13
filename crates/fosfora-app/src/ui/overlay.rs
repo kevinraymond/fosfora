@@ -23,7 +23,6 @@ pub struct EguiOverlay {
     /// the target is a new texture after a resize, and an id left pointing at
     /// the old view samples a destroyed texture.
     pub display_tex: Option<egui::TextureId>,
-    pub pending_effect_load: Option<usize>,
     shapes: Vec<egui::ClippedPrimitive>,
     textures_delta: egui::TexturesDelta,
     screen_descriptor: egui_wgpu::ScreenDescriptor,
@@ -73,7 +72,6 @@ impl EguiOverlay {
             visible: false,
             palette,
             display_tex: None,
-            pending_effect_load: None,
             shapes: Vec::new(),
             textures_delta: egui::TexturesDelta::default(),
             screen_descriptor,

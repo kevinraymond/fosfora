@@ -3,6 +3,12 @@
 <!-- Release workflow extracts notes between ## vX.Y.Z headers via awk. -->
 <!-- Keep the "## vX.Y.Z — date" format for automatic release notes. -->
 
+## Unreleased
+
+### Fixed
+- **Leaving or entering full screen no longer floods the log.** On Wayland with an NVIDIA card, every frame after pressing F logged `Suboptimal present`. The app now sets the surface up again when the driver asks for it.
+- **Cancelling the obstacle file dialog no longer disables it.** After a cancelled Load Image or Load Model dialog, neither button opened a dialog again until the app was restarted.
+
 ## v2.9.1 — 2026-12-09
 
 ### Changed

@@ -3,6 +3,7 @@ use std::f32::consts::{PI, TAU};
 use egui::{Color32, Mesh, Pos2, Rect, RichText, Shape, Stroke, Ui, Vec2, pos2};
 
 use crate::audio::{AudioSystem, StructureConfig, TempoCommand, TempoConfig, TempoPreset};
+use crate::commands::{self, SettingsCommand};
 use crate::gpu::ShaderUniforms;
 use crate::ui::theme::colors::theme_colors;
 use crate::ui::theme::tokens::*;
@@ -197,9 +198,7 @@ pub(crate) fn device_combo(ui: &mut Ui, audio: &mut AudioSystem, width: f32, siz
                 .selectable_label(is_default, RichText::new(DEFAULT_DEVICE_LABEL).size(size))
                 .clicked()
             {
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(egui::Id::new("switch_audio_device"), String::new());
-                });
+                commands::send(ui.ctx(), SettingsCommand::AudioDevice(None));
             }
             for dev in &devices {
                 let selected = dev == current;
@@ -209,9 +208,7 @@ pub(crate) fn device_combo(ui: &mut Ui, audio: &mut AudioSystem, width: f32, siz
                     .clicked()
                     && !selected
                 {
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(egui::Id::new("switch_audio_device"), dev.clone());
-                    });
+                    commands::send(ui.ctx(), SettingsCommand::AudioDevice(Some(dev.clone())));
                 }
             }
         });
@@ -1015,8 +1012,7 @@ pub(crate) fn draw_tuning_body(ui: &mut Ui, audio: &mut AudioSystem) {
     }
 
     if committed {
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(egui::Id::new("structure_tuning_dirty"), true));
+        commands::send(ui.ctx(), SettingsCommand::SaveStructureTuning);
     }
 }
 
@@ -1145,7 +1141,6 @@ pub(crate) fn draw_tempo_body(ui: &mut Ui, audio: &mut AudioSystem, uniforms: &S
     }
 
     if committed {
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(egui::Id::new("tempo_config_dirty"), true));
+        commands::send(ui.ctx(), SettingsCommand::SaveTempo);
     }
 }

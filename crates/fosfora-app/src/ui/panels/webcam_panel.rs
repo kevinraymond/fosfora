@@ -1,5 +1,6 @@
 use egui::{RichText, Ui};
 
+use crate::commands::{self, MediaCommand};
 use crate::ui::theme::colors::theme_colors;
 use crate::ui::theme::tokens::*;
 
@@ -48,9 +49,7 @@ pub fn draw_webcam_panel(ui: &mut Ui, info: &WebcamInfo) {
                             .clicked()
                             && !selected
                         {
-                            ui.ctx().data_mut(|d| {
-                                d.insert_temp(egui::Id::new("switch_webcam_device"), *idx);
-                            });
+                            commands::send(ui.ctx(), MediaCommand::SwitchWebcam(*idx));
                         }
                     }
                 });
@@ -82,9 +81,7 @@ pub fn draw_webcam_panel(ui: &mut Ui, info: &WebcamInfo) {
         .checkbox(&mut mirror, RichText::new("Mirror").size(SMALL_SIZE))
         .changed()
     {
-        ui.ctx().data_mut(|d| {
-            d.insert_temp(egui::Id::new("webcam_mirror"), mirror);
-        });
+        commands::send(ui.ctx(), MediaCommand::WebcamMirror(mirror));
     }
 
     ui.add_space(4.0);
@@ -98,9 +95,7 @@ pub fn draw_webcam_panel(ui: &mut Ui, info: &WebcamInfo) {
         )
         .clicked()
     {
-        ui.ctx().data_mut(|d| {
-            d.insert_temp(egui::Id::new("webcam_disconnect"), true);
-        });
+        commands::send(ui.ctx(), MediaCommand::RemoveWebcamLayer);
     }
 }
 

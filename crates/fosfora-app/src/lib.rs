@@ -22,6 +22,8 @@ pub mod analyze;
 pub mod app;
 pub mod audio;
 pub mod bindings;
+#[cfg(feature = "desktop")]
+pub mod commands;
 /// Song-file decoding (`decode` feature; `analyze` implies it).
 #[cfg(feature = "decode")]
 #[path = "analyze/decode.rs"]

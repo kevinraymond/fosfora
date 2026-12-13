@@ -1,5 +1,6 @@
 use egui::{RichText, Ui};
 
+use crate::commands::{self, ObstacleCommand, ObstacleSetting};
 use crate::gpu::particle::{ObstacleFit, ObstacleMode, ObstacleSource};
 use crate::ui::theme::colors::theme_colors;
 use crate::ui::theme::tokens::*;
@@ -51,38 +52,6 @@ pub struct ObstacleInfo {
     pub fluid_grid: u32,
 }
 
-/// UI commands emitted by the obstacle panel.
-#[derive(Clone, Default)]
-pub enum ObstacleCommand {
-    #[default]
-    None,
-    SetEnabled(bool),
-    SetMode(ObstacleMode),
-    SetFit(ObstacleFit),
-    SetThreshold(f32),
-    SetElasticity(f32),
-    LoadImage,
-    LoadVideo,
-    LoadModel,
-    UseWebcam,
-    UseDepth,
-    DownloadDepthModel,
-    Clear,
-    SetWaterEnabled(bool),
-    SetWaterLevel(f32),
-    SetWaterSource(f32),
-    SetWaterDrain(f32),
-    SetWaterFlux(f32),
-    SetModelSpin(f32),
-    SetModelDisplay(f32),
-    SetFluidEnabled(bool),
-    SetFluidSpeed(f32),
-    SetFluidCoupling(f32),
-    SetFluidVorticity(f32),
-    SetFluidViscosity(f32),
-    SetFluidGrid(u32),
-}
-
 pub fn draw_obstacle_panel(ui: &mut Ui, info: &ObstacleInfo) {
     let tc = theme_colors(ui.ctx());
 
@@ -102,12 +71,7 @@ pub fn draw_obstacle_panel(ui: &mut Ui, info: &ObstacleInfo) {
         .on_hover_text("Enable particle-obstacle collision")
         .changed()
     {
-        ui.ctx().data_mut(|d| {
-            d.insert_temp(
-                egui::Id::new("obstacle_cmd"),
-                ObstacleCommand::SetEnabled(enabled),
-            );
-        });
+        commands::send(ui.ctx(), ObstacleSetting::Enabled(enabled));
     }
 
     if !info.enabled {
@@ -174,9 +138,7 @@ pub fn draw_obstacle_panel(ui: &mut Ui, info: &ObstacleInfo) {
                             .clicked()
                             && !selected
                         {
-                            ui.ctx().data_mut(|d| {
-                                d.insert_temp(egui::Id::new("switch_obstacle_webcam_device"), *idx);
-                            });
+                            commands::send(ui.ctx(), ObstacleCommand::SwitchWebcam(*idx));
                         }
                     }
                 });
@@ -218,26 +180,20 @@ pub fn draw_obstacle_panel(ui: &mut Ui, info: &ObstacleInfo) {
             .on_hover_text("Load an image as obstacle shape")
             .clicked()
         {
-            ui.ctx().data_mut(|d| {
-                d.insert_temp(egui::Id::new("obstacle_cmd"), ObstacleCommand::LoadImage);
-            });
+            commands::send(ui.ctx(), ObstacleCommand::LoadImage);
         }
         if tab_btn(ui, "Model", info.source == Some(ObstacleSource::Model))
             .on_hover_text("Load a 3D model (.glb/.gltf mesh or .ply/.splat cloud) — particles flow over its rotating surface")
             .clicked()
         {
-            ui.ctx().data_mut(|d| {
-                d.insert_temp(egui::Id::new("obstacle_cmd"), ObstacleCommand::LoadModel);
-            });
+            commands::send(ui.ctx(), ObstacleCommand::LoadModel);
         }
         if info.video_available {
             if tab_btn(ui, "Video", info.source == Some(ObstacleSource::Video))
                 .on_hover_text("Load a video as animated obstacle")
                 .clicked()
             {
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(egui::Id::new("obstacle_cmd"), ObstacleCommand::LoadVideo);
-                });
+                commands::send(ui.ctx(), ObstacleCommand::LoadVideo);
             }
         }
         if info.webcam_available {
@@ -245,9 +201,7 @@ pub fn draw_obstacle_panel(ui: &mut Ui, info: &ObstacleInfo) {
                 .on_hover_text("Use live webcam feed as obstacle")
                 .clicked()
             {
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(egui::Id::new("obstacle_cmd"), ObstacleCommand::UseWebcam);
-                });
+                commands::send(ui.ctx(), ObstacleCommand::UseWebcam);
             }
         }
         if info.depth_available && info.webcam_available {
@@ -256,9 +210,7 @@ pub fn draw_obstacle_panel(ui: &mut Ui, info: &ObstacleInfo) {
                     .on_hover_text("Monocular depth estimation (MiDaS)")
                     .clicked()
                 {
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(egui::Id::new("obstacle_cmd"), ObstacleCommand::UseDepth);
-                    });
+                    commands::send(ui.ctx(), ObstacleCommand::UseDepth);
                 }
             } else if info.depth_downloading.is_some() {
                 let pct = info.depth_downloading.unwrap_or(0);
@@ -282,9 +234,7 @@ pub fn draw_obstacle_panel(ui: &mut Ui, info: &ObstacleInfo) {
                 .on_hover_text("Remove obstacle and stop capture")
                 .clicked()
             {
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(egui::Id::new("obstacle_cmd"), ObstacleCommand::Clear);
-                });
+                commands::send(ui.ctx(), ObstacleCommand::Clear);
             }
         }
     });
@@ -323,12 +273,7 @@ pub fn draw_obstacle_panel(ui: &mut Ui, info: &ObstacleInfo) {
                     .add(egui::Slider::new(&mut spin, 0.0..=2.0).show_value(false))
                     .changed()
                 {
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(
-                            egui::Id::new("obstacle_cmd"),
-                            ObstacleCommand::SetModelSpin(spin),
-                        );
-                    });
+                    commands::send(ui.ctx(), ObstacleSetting::ModelSpin(spin));
                 }
             });
         });
@@ -355,12 +300,7 @@ pub fn draw_obstacle_panel(ui: &mut Ui, info: &ObstacleInfo) {
                     .add(egui::Slider::new(&mut disp, 0.0..=1.0).show_value(false))
                     .changed()
                 {
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(
-                            egui::Id::new("obstacle_cmd"),
-                            ObstacleCommand::SetModelDisplay(disp),
-                        );
-                    });
+                    commands::send(ui.ctx(), ObstacleSetting::ModelDisplay(disp));
                 }
             });
         });
@@ -386,12 +326,7 @@ pub fn draw_obstacle_panel(ui: &mut Ui, info: &ObstacleInfo) {
                     ObstacleMode::Drape,
                 ] {
                     if ui.selectable_value(&mut mode, m, m.label()).changed() {
-                        ui.ctx().data_mut(|d| {
-                            d.insert_temp(
-                                egui::Id::new("obstacle_cmd"),
-                                ObstacleCommand::SetMode(mode),
-                            );
-                        });
+                        commands::send(ui.ctx(), ObstacleSetting::Mode(mode));
                     }
                 }
             });
@@ -414,9 +349,7 @@ pub fn draw_obstacle_panel(ui: &mut Ui, info: &ObstacleInfo) {
                 ObstacleFit::Stretch,
             ] {
                 if ui.selectable_value(&mut fit, f, f.label()).changed() {
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(egui::Id::new("obstacle_cmd"), ObstacleCommand::SetFit(fit));
-                    });
+                    commands::send(ui.ctx(), ObstacleSetting::Fit(fit));
                 }
             }
         },
@@ -449,12 +382,7 @@ pub fn draw_obstacle_panel(ui: &mut Ui, info: &ObstacleInfo) {
                 crate::ui::widgets::rows::live_marker(ui, &slider.rect, live);
             }
             if slider.changed() {
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(
-                        egui::Id::new("obstacle_cmd"),
-                        ObstacleCommand::SetThreshold(threshold),
-                    );
-                });
+                commands::send(ui.ctx(), ObstacleSetting::Threshold(threshold));
             }
         });
     });
@@ -486,12 +414,7 @@ pub fn draw_obstacle_panel(ui: &mut Ui, info: &ObstacleInfo) {
                 crate::ui::widgets::rows::live_marker(ui, &slider.rect, live);
             }
             if slider.changed() {
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(
-                        egui::Id::new("obstacle_cmd"),
-                        ObstacleCommand::SetElasticity(elasticity),
-                    );
-                });
+                commands::send(ui.ctx(), ObstacleSetting::Elasticity(elasticity));
             }
         });
     });
@@ -507,12 +430,7 @@ pub fn draw_obstacle_panel(ui: &mut Ui, info: &ObstacleInfo) {
         )
         .changed()
     {
-        ui.ctx().data_mut(|d| {
-            d.insert_temp(
-                egui::Id::new("obstacle_cmd"),
-                ObstacleCommand::SetWaterEnabled(water_on),
-            );
-        });
+        commands::send(ui.ctx(), ObstacleSetting::WaterEnabled(water_on));
     }
     if info.water_enabled {
         let tc = &tc;
@@ -545,10 +463,7 @@ pub fn draw_obstacle_panel(ui: &mut Ui, info: &ObstacleInfo) {
             });
             out
         };
-        let emit = |ui: &Ui, cmd: ObstacleCommand| {
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(egui::Id::new("obstacle_cmd"), cmd));
-        };
+        let emit = |ui: &Ui, setting: ObstacleSetting| commands::send(ui.ctx(), setting);
         if let Some(v) = slider(
             ui,
             "Level",
@@ -556,7 +471,7 @@ pub fn draw_obstacle_panel(ui: &mut Ui, info: &ObstacleInfo) {
             info.water_level,
             4.0,
         ) {
-            emit(ui, ObstacleCommand::SetWaterLevel(v));
+            emit(ui, ObstacleSetting::WaterLevel(v));
         }
         if let Some(v) = slider(
             ui,
@@ -565,7 +480,7 @@ pub fn draw_obstacle_panel(ui: &mut Ui, info: &ObstacleInfo) {
             info.water_source,
             0.05,
         ) {
-            emit(ui, ObstacleCommand::SetWaterSource(v));
+            emit(ui, ObstacleSetting::WaterSource(v));
         }
         if let Some(v) = slider(
             ui,
@@ -574,7 +489,7 @@ pub fn draw_obstacle_panel(ui: &mut Ui, info: &ObstacleInfo) {
             info.water_drain,
             0.2,
         ) {
-            emit(ui, ObstacleCommand::SetWaterDrain(v));
+            emit(ui, ObstacleSetting::WaterDrain(v));
         }
         if let Some(v) = slider(
             ui,
@@ -583,7 +498,7 @@ pub fn draw_obstacle_panel(ui: &mut Ui, info: &ObstacleInfo) {
             info.water_flux,
             0.25,
         ) {
-            emit(ui, ObstacleCommand::SetWaterFlux(v));
+            emit(ui, ObstacleSetting::WaterFlux(v));
         }
     }
 
@@ -600,12 +515,7 @@ pub fn draw_obstacle_panel(ui: &mut Ui, info: &ObstacleInfo) {
         )
         .changed()
     {
-        ui.ctx().data_mut(|d| {
-            d.insert_temp(
-                egui::Id::new("obstacle_cmd"),
-                ObstacleCommand::SetFluidEnabled(fluid_on),
-            );
-        });
+        commands::send(ui.ctx(), ObstacleSetting::FluidEnabled(fluid_on));
     }
     if info.fluid_enabled {
         let tc = &tc;
@@ -638,10 +548,7 @@ pub fn draw_obstacle_panel(ui: &mut Ui, info: &ObstacleInfo) {
             });
             out
         };
-        let emit = |ui: &Ui, cmd: ObstacleCommand| {
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(egui::Id::new("obstacle_cmd"), cmd));
-        };
+        let emit = |ui: &Ui, setting: ObstacleSetting| commands::send(ui.ctx(), setting);
         if let Some(v) = slider(
             ui,
             "Speed",
@@ -649,7 +556,7 @@ pub fn draw_obstacle_panel(ui: &mut Ui, info: &ObstacleInfo) {
             info.fluid_speed,
             2.0,
         ) {
-            emit(ui, ObstacleCommand::SetFluidSpeed(v));
+            emit(ui, ObstacleSetting::FluidSpeed(v));
         }
         if let Some(v) = slider(
             ui,
@@ -658,7 +565,7 @@ pub fn draw_obstacle_panel(ui: &mut Ui, info: &ObstacleInfo) {
             info.fluid_coupling,
             1.0,
         ) {
-            emit(ui, ObstacleCommand::SetFluidCoupling(v));
+            emit(ui, ObstacleSetting::FluidCoupling(v));
         }
         if let Some(v) = slider(
             ui,
@@ -667,7 +574,7 @@ pub fn draw_obstacle_panel(ui: &mut Ui, info: &ObstacleInfo) {
             info.fluid_vorticity,
             0.5,
         ) {
-            emit(ui, ObstacleCommand::SetFluidVorticity(v));
+            emit(ui, ObstacleSetting::FluidVorticity(v));
         }
         if let Some(v) = slider(
             ui,
@@ -676,7 +583,7 @@ pub fn draw_obstacle_panel(ui: &mut Ui, info: &ObstacleInfo) {
             info.fluid_viscosity,
             0.2,
         ) {
-            emit(ui, ObstacleCommand::SetFluidViscosity(v));
+            emit(ui, ObstacleSetting::FluidViscosity(v));
         }
         // Solver grid resolution — quality vs cost.
         let mut grid = info.fluid_grid;
@@ -697,12 +604,7 @@ pub fn draw_obstacle_panel(ui: &mut Ui, info: &ObstacleInfo) {
                     (512, "High (512)"),
                 ] {
                     if ui.selectable_value(&mut grid, g, label).changed() {
-                        ui.ctx().data_mut(|d| {
-                            d.insert_temp(
-                                egui::Id::new("obstacle_cmd"),
-                                ObstacleCommand::SetFluidGrid(g),
-                            );
-                        });
+                        commands::send(ui.ctx(), ObstacleSetting::FluidGrid(g));
                     }
                 }
             },
@@ -768,8 +670,8 @@ pub fn draw_depth_download_modal(ctx: &egui::Context) {
                 {
                     ui.ctx().data_mut(|d| {
                         d.insert_temp(egui::Id::new("depth_download_confirm"), false);
-                        d.insert_temp(egui::Id::new("obstacle_cmd"), ObstacleCommand::DownloadDepthModel);
                     });
+                    commands::send(ui.ctx(), ObstacleCommand::DownloadDepthModel);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.add(egui::Button::new("Cancel").min_size(btn_size)).clicked()

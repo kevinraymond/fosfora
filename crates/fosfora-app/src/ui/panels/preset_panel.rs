@@ -3,6 +3,7 @@ use egui::{
     collapsing_header::CollapsingState,
 };
 
+use crate::commands::{self, PresetCommand};
 use crate::preset::PresetStore;
 use crate::ui::theme::colors::theme_colors;
 use crate::ui::theme::tokens::*;
@@ -174,8 +175,15 @@ fn draw_transition_row(ui: &mut Ui) {
     };
     let tc = theme_colors(ui.ctx());
     let ctx = ui.ctx().clone();
-    let send = |v: (TransitionType, f32, bool)| {
-        ctx.data_mut(|d| d.insert_temp(egui::Id::new("set_preset_transition"), v));
+    let send = |(kind, secs, keep_moving): (TransitionType, f32, bool)| {
+        commands::send(
+            &ctx,
+            PresetCommand::SetTransition {
+                kind,
+                secs,
+                keep_moving,
+            },
+        );
     };
     ui.horizontal_wrapped(|ui| {
         ui.label(
@@ -280,9 +288,7 @@ fn draw_preset_panel(ui: &mut Ui, store: &PresetStore) {
                                     .on_hover_text("Discard changes and reload preset")
                                     .clicked()
                                 {
-                                    ui.ctx().data_mut(|d| {
-                                        d.insert_temp(egui::Id::new("pending_preset"), current_idx);
-                                    });
+                                    commands::send(ui.ctx(), PresetCommand::Load(current_idx));
                                 }
 
                                 // Update button (amber, only for user presets)
@@ -314,12 +320,10 @@ fn draw_preset_panel(ui: &mut Ui, store: &PresetStore) {
                                         .on_hover_text("Save changes to current preset")
                                         .clicked()
                                     {
-                                        ui.ctx().data_mut(|d| {
-                                            d.insert_temp(
-                                                egui::Id::new("save_preset"),
-                                                current_name.clone(),
-                                            );
-                                        });
+                                        commands::send(
+                                            ui.ctx(),
+                                            PresetCommand::Save(current_name.clone()),
+                                        );
                                     }
                                 }
                             }
@@ -377,9 +381,7 @@ fn draw_preset_panel(ui: &mut Ui, store: &PresetStore) {
                 && !name.trim().is_empty())
         {
             let trimmed = name.trim().to_string();
-            ui.ctx().data_mut(|d| {
-                d.insert_temp(egui::Id::new("save_preset"), trimmed);
-            });
+            commands::send(ui.ctx(), PresetCommand::Save(trimmed));
             name.clear();
         }
     });
@@ -541,9 +543,7 @@ fn draw_preset_lists(
                 .clicked()
             {
                 if let Some(idx) = store.current_preset {
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(egui::Id::new("copy_preset_index"), idx);
-                    });
+                    commands::send(ui.ctx(), PresetCommand::Copy(idx));
                 }
             }
         }
@@ -584,9 +584,9 @@ fn draw_preset_lists(
                 // Not dirty, or second click: proceed
                 ui.ctx().data_mut(|d| {
                     d.remove_temp::<f64>(egui::Id::new("new_preset_armed"));
-                    d.insert_temp(egui::Id::new("new_preset"), true);
                     d.insert_temp(egui::Id::new("preset_save_name"), String::new());
                 });
+                commands::send(ui.ctx(), PresetCommand::New);
             }
         }
     });
@@ -683,22 +683,18 @@ fn draw_preset_grid(
                 // Left click: load/reload preset (also clears pending delete)
                 if response.clicked() {
                     *new_pending = None;
-                    ui.ctx()
-                        .data_mut(|d| d.insert_temp(egui::Id::new("pending_preset"), i));
+                    commands::send(ui.ctx(), PresetCommand::Load(i));
                 }
 
                 // Right click: two-stage delete for user presets only
                 if !is_builtin_section && response.secondary_clicked() {
                     if is_armed {
                         // Second right-click: confirm delete
-                        ui.ctx()
-                            .data_mut(|d| d.insert_temp(egui::Id::new("delete_preset"), i));
+                        commands::send(ui.ctx(), PresetCommand::Delete(i));
                         *new_pending = None;
                     } else if is_current && !store.dirty {
                         // Right-click current (clean) preset: deselect
-                        ui.ctx().data_mut(|d| {
-                            d.insert_temp(egui::Id::new("deselect_preset"), true);
-                        });
+                        commands::send(ui.ctx(), PresetCommand::Deselect);
                         *new_pending = None;
                     } else {
                         // First right-click: arm for delete
@@ -709,9 +705,7 @@ fn draw_preset_grid(
                 // Right-click on built-in: deselect if current + clean
                 if is_builtin_section && response.secondary_clicked() {
                     if is_current && !store.dirty {
-                        ui.ctx().data_mut(|d| {
-                            d.insert_temp(egui::Id::new("deselect_preset"), true);
-                        });
+                        commands::send(ui.ctx(), PresetCommand::Deselect);
                     }
                 }
 
@@ -809,6 +803,21 @@ fn preset_tile(
 #[cfg(test)]
 mod layout_tests {
     use super::*;
+
+    // A click on a preset's tile asks the app to load that preset.
+    #[test]
+    fn a_tile_click_sends_a_load_for_its_preset() {
+        use crate::ui::shell_harness::ShellHarness;
+        let mut h = ShellHarness::new(egui::vec2(1400.0, 900.0));
+        crate::ui::shell::Workspace::Perform.write(&h.ctx);
+        h.settle(3);
+        let tile = h.text_rect("Mine").expect("the third preset's tile");
+        h.click(tile.center());
+        assert_eq!(
+            commands::take_where(&h.ctx, |_| true),
+            vec![PresetCommand::Load(2).into()]
+        );
+    }
 
     fn store(names: &[&str]) -> PresetStore {
         let preset: crate::preset::Preset =

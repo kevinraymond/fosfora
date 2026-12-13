@@ -70,7 +70,7 @@ impl Container {
 }
 
 /// Persisted recording configuration.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RecordingConfig {
     #[serde(default)]
     pub codec: VideoCodec,

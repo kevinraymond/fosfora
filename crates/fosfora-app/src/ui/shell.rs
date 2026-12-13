@@ -18,6 +18,7 @@ use super::panels::{
 };
 use super::{tour, widgets};
 use crate::audio::AudioSystem;
+use crate::commands::{self, LayerCommand};
 use crate::effect::EffectLoader;
 use crate::effect::format::PostProcessDef;
 use crate::gpu::ShaderUniforms;
@@ -207,9 +208,10 @@ pub fn draw_shell(ctx: &Context, visible: bool, s: &mut ShellState<'_>) {
                         .on_hover_text("Hide the interface — Esc or D brings it back")
                         .clicked()
                     {
-                        ui.ctx().data_mut(|d| {
-                            d.insert_temp(egui::Id::new("request_hide_overlay"), true);
-                        });
+                        crate::commands::send(
+                            ui.ctx(),
+                            crate::commands::WindowCommand::HideInterface,
+                        );
                     }
                     let bpm = s.uniforms.bpm * 300.0;
                     if bpm > 1.0 {
@@ -834,7 +836,7 @@ fn layer_inspector(ui: &mut egui::Ui, s: &mut ShellState<'_>) {
     let i = s.active_layer;
     let r = ui.scope(|ui| {
         chain_line(ui, layer.chain, "none yet", |ctx| {
-            ctx.data_mut(|d| d.insert_temp(egui::Id::new("open_trama_on_layer"), i));
+            commands::send(ctx, LayerCommand::OpenTramaOnLayer(i));
         });
     });
     tour::anchor(ui, tour::Anchor::ChainLine, r.response.rect);
@@ -937,18 +939,14 @@ fn blend_controls(ui: &mut egui::Ui, layer: &crate::gpu::layer::LayerInfo, i: us
                             .selectable_label(mode == layer.blend_mode, mode.display_name())
                             .on_hover_text(mode.description());
                         if r.clicked() && mode != layer.blend_mode {
-                            ui.ctx().data_mut(|d| {
-                                d.insert_temp(egui::Id::new("layer_blend"), mode.as_u32());
-                            });
+                            commands::send(ui.ctx(), LayerCommand::SetBlend(mode));
                         }
                     }
                 });
             ui.add_space(12.0);
             let mut visible = layer.enabled;
             if ui.checkbox(&mut visible, "Visible").changed() {
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(egui::Id::new("layer_toggle_enable"), (i, visible));
-                });
+                commands::send(ui.ctx(), LayerCommand::SetEnabled { layer: i, enabled: visible });
             }
             if let Some(live) = layer.live_enabled {
                 // A binding's say this frame; the box keeps the user's own (#4055).
@@ -976,8 +974,7 @@ fn blend_controls(ui: &mut egui::Ui, layer: &crate::gpu::layer::LayerInfo, i: us
                 None => r,
             };
             if r.changed() {
-                ui.ctx()
-                    .data_mut(|d| d.insert_temp(egui::Id::new("layer_opacity"), opacity));
+                commands::send(ui.ctx(), LayerCommand::SetOpacity(opacity));
             }
         });
         if layer.blend_mode.is_displacement() {
@@ -989,8 +986,7 @@ fn blend_controls(ui: &mut egui::Ui, layer: &crate::gpu::layer::LayerInfo, i: us
                         .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
                 );
                 if r.changed() {
-                    ui.ctx()
-                        .data_mut(|d| d.insert_temp(egui::Id::new("layer_displace"), amount));
+                    commands::send(ui.ctx(), LayerCommand::SetDisplace(amount));
                 }
             });
         }
@@ -1048,10 +1044,6 @@ fn postfx_source(ui: &mut egui::Ui, s: &ShellState<'_>) {
     // would change nothing is greyed out and says why.
     let previous = s.postprocess_previous.filter(|p| *p != &*s.postprocess);
     let at_defaults = *s.postprocess == PostProcessDef::default();
-    let send = |ui: &egui::Ui, key: &str| {
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(egui::Id::new(key), true));
-    };
     ui.horizontal_wrapped(|ui| {
         ui.label(egui::RichText::new("Reset to:").size(12.0));
         let b = ui.add_enabled(
@@ -1067,7 +1059,7 @@ fn postfx_source(ui: &mut egui::Ui, s: &ShellState<'_>) {
             b.on_disabled_hover_text("Nothing to go back to yet: this is here after a reset.")
         };
         if b.clicked() {
-            send(ui, "postprocess_to_previous");
+            commands::send(ui.ctx(), LayerCommand::RestorePreviousPostprocess);
         }
 
         let b = ui
@@ -1075,7 +1067,7 @@ fn postfx_source(ui: &mut egui::Ui, s: &ShellState<'_>) {
             .on_hover_text("Post-processing's built-in settings")
             .on_disabled_hover_text("These are already the built-in settings.");
         if b.clicked() {
-            send(ui, "postprocess_to_defaults");
+            commands::send(ui.ctx(), LayerCommand::ResetPostprocess);
         }
 
         for &(i, name, recommends, matches) in &effects {
@@ -1091,9 +1083,7 @@ fn postfx_source(ui: &mut egui::Ui, s: &ShellState<'_>) {
                     format!("{name} recommends no post-processing of its own.")
                 });
             if b.clicked() {
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(egui::Id::new("adopt_layer_postprocess"), i);
-                });
+                commands::send(ui.ctx(), LayerCommand::AdoptPostprocess(i));
             }
         }
     });
@@ -1127,7 +1117,7 @@ fn master_inspector(ui: &mut egui::Ui, s: &mut ShellState<'_>) {
         s.master_chain,
         "empty: passes the blend through",
         |ctx| {
-            ctx.data_mut(|d| d.insert_temp(egui::Id::new("open_trama_on_master"), true));
+            commands::send(ctx, LayerCommand::OpenTramaOnMaster);
         },
     );
 }
@@ -1212,6 +1202,34 @@ fn setup_workspace(ctx: &Context, s: &mut ShellState<'_>, fill: egui::Color32) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The stack's buttons and the inspector's controls send layer commands.
+    // The harness carries out a selection itself and leaves the rest queued.
+    #[test]
+    fn layer_controls_send_layer_commands() {
+        use crate::commands::{LayerCommand, take_where};
+        use crate::ui::shell_harness::ShellHarness;
+        let mut h = ShellHarness::new(egui::vec2(1400.0, 900.0));
+        Workspace::Build.write(&h.ctx);
+        h.settle(3);
+        let add = h.text_rect("+ Effect layer").expect("the add button");
+        h.click(add.center());
+        assert_eq!(take_where(&h.ctx, |_| true), vec![LayerCommand::Add.into()]);
+
+        let selected = h.active_layer;
+        let visible = h.text_rect("Visible").expect("the inspector's Visible box");
+        h.click(visible.center());
+        assert_eq!(
+            take_where(&h.ctx, |_| true),
+            vec![
+                LayerCommand::SetEnabled {
+                    layer: selected,
+                    enabled: false
+                }
+                .into()
+            ]
+        );
+    }
 
     // The open drawer tab was drawn pale on its pale fill (about 1.3:1 in
     // Gray, the default theme), seen in the v2.0.0 README screenshot.

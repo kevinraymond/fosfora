@@ -35,6 +35,10 @@ use egui::{Align2, Area, Context, Id, Order, Pos2, Rect, RichText, Sense, Ui, Ve
 
 use super::theme::colors::theme_colors;
 use super::theme::tokens::{BODY_SIZE, SMALL_SIZE};
+use crate::commands::{
+    self, EffectCommand, LayerCommand, MediaCommand, PresetCommand, SettingsCommand, UiCommand,
+    WindowCommand,
+};
 
 /// A part of the interface a tour can point at.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -525,7 +529,7 @@ pub fn start_layer(ctx: &Context, i: usize) {
     use super::panels::catalog_panel::{CatalogDrop, send_drop};
     send_drop(ctx, STARTER_EFFECT.to_string(), CatalogDrop::Replace(i));
     super::panels::stack_panel::select_layer(ctx, i);
-    ctx.data_mut(|d| d.insert_temp(Id::new("layer_blend"), STARTER_BLEND.as_u32()));
+    commands::send(ctx, LayerCommand::SetBlend(STARTER_BLEND));
 }
 
 /// The Layers and blending tour: the stack, how one layer lands on it, its
@@ -648,31 +652,32 @@ pub fn gate(ctx: &Context) {
         return;
     }
     ctx.data_mut(|d| {
-        for key in LEAVING_USIZE {
-            d.remove::<usize>(Id::new(key));
-        }
         for key in LEAVING_BOOL {
             d.remove::<bool>(Id::new(key));
         }
-        d.remove::<u32>(Id::new(LEAVING_U32));
         d.remove::<(usize, String)>(Id::new(LEAVING_PARAM));
     });
+    drop(commands::take_where(ctx, leaves_the_view));
+}
+
+/// The commands [`gate`] drops.
+fn leaves_the_view(command: &UiCommand) -> bool {
+    use EffectCommand as E;
+    use LayerCommand as L;
+    matches!(
+        command,
+        UiCommand::Preset(PresetCommand::Load(_))
+            | UiCommand::Effect(E::PromptNew | E::PromptCopy | E::OpenEditor)
+            | UiCommand::Layer(
+                L::Add | L::Remove(_) | L::ClearAll | L::OpenTramaOnMaster | L::OpenTramaOnLayer(_)
+            )
+            | UiCommand::Media(MediaCommand::AddLayer | MediaCommand::AddWebcamLayer)
+            | UiCommand::Window(WindowCommand::HideInterface)
+    )
 }
 
 /// The requests [`gate`] drops, by the type each is sent as.
-const LEAVING_USIZE: [&str; 3] = ["open_trama_on_layer", "pending_preset", "remove_layer"];
-const LEAVING_BOOL: [&str; 9] = [
-    "open_trama_on_master",
-    "open_binding_matrix",
-    "new_effect_prompt",
-    "copy_builtin_prompt",
-    "open_shader_editor",
-    "request_hide_overlay",
-    "add_layer",
-    "add_media_layer",
-    "clear_all_layers",
-];
-const LEAVING_U32: &str = "add_webcam_layer";
+const LEAVING_BOOL: [&str; 1] = ["open_binding_matrix"];
 /// A control's Bind: (layer, control name).
 const LEAVING_PARAM: &str = "bind_param";
 
@@ -681,20 +686,15 @@ const LEAVING_PARAM: &str = "bind_param";
 #[cfg(test)]
 pub(crate) fn leaving_requested(ctx: &Context) -> Option<&'static str> {
     ctx.data(|d| {
-        LEAVING_USIZE
+        LEAVING_BOOL
             .into_iter()
-            .find(|k| d.get_temp::<usize>(Id::new(*k)).is_some())
-            .or_else(|| {
-                LEAVING_BOOL
-                    .into_iter()
-                    .find(|k| d.get_temp::<bool>(Id::new(*k)).is_some())
-            })
-            .or_else(|| d.get_temp::<u32>(Id::new(LEAVING_U32)).map(|_| LEAVING_U32))
+            .find(|k| d.get_temp::<bool>(Id::new(*k)).is_some())
             .or_else(|| {
                 d.get_temp::<(usize, String)>(Id::new(LEAVING_PARAM))
                     .map(|_| LEAVING_PARAM)
             })
     })
+    .or_else(|| commands::any_queued(ctx, leaves_the_view).then_some("a command"))
 }
 
 /// Should the binding matrix show? `None` when no tour is showing (the
@@ -778,10 +778,8 @@ fn go_to(ctx: &Context, tour: Tour, step: usize) {
 /// skipping both mean "don't start this by itself again".
 pub fn end(ctx: &Context) {
     if let Some(r) = running(ctx) {
-        ctx.data_mut(|d| {
-            d.remove::<Running>(state_id());
-            d.insert_temp(Id::new("tour_done"), r.tour.key());
-        });
+        ctx.data_mut(|d| d.remove::<Running>(state_id()));
+        commands::send(ctx, SettingsCommand::TourDone(r.tour.key()));
     }
 }
 
@@ -1258,8 +1256,8 @@ mod tests {
                 }
                 h.settle(1);
                 assert_eq!(current(&h.ctx), None, "{} did not finish", tour.name());
-                let done = h.ctx.data(|d| d.get_temp::<&str>(Id::new("tour_done")));
-                assert_eq!(done, Some(tour.key()));
+                let done = UiCommand::from(SettingsCommand::TourDone(tour.key()));
+                assert!(commands::any_queued(&h.ctx, |c| *c == done));
             }
         }
     }
@@ -1350,10 +1348,7 @@ mod tests {
         h.ctx
             .data_mut(|d| d.insert_temp(Id::new("v2_master_selected"), true));
         go_to(&h.ctx, Tour::FirstRun, 1);
-        assert_eq!(
-            h.ctx.data(|d| d.get_temp::<usize>(Id::new("select_layer"))),
-            Some(0)
-        );
+        assert!(commands::any_queued(&h.ctx, |c| *c == LayerCommand::Select(0).into()));
         h.settle(3);
         assert!(!crate::ui::panels::stack_panel::master_selected(&h.ctx));
     }
@@ -1367,14 +1362,21 @@ mod tests {
         start(&h.ctx, Tour::FirstRun);
         h.settle(3);
         h.ctx.data_mut(|d| {
-            d.insert_temp(Id::new("open_trama_on_layer"), 0usize);
-            d.insert_temp(Id::new("pending_preset"), 1usize);
             d.insert_temp(Id::new("open_binding_matrix"), true);
-            d.insert_temp(Id::new("open_shader_editor"), true);
             d.insert_temp(Id::new("bind_param"), (1usize, "trail_decay".to_string()));
         });
+        commands::send(&h.ctx, PresetCommand::Load(1));
+        commands::send(&h.ctx, EffectCommand::OpenEditor);
+        commands::send(&h.ctx, WindowCommand::HideInterface);
+        commands::send(&h.ctx, EffectCommand::PromptNew);
+        commands::send(&h.ctx, EffectCommand::PromptCopy);
+        commands::send(&h.ctx, LayerCommand::OpenTramaOnLayer(0));
+        commands::send(&h.ctx, MediaCommand::AddLayer);
+        commands::send(&h.ctx, MediaCommand::AddWebcamLayer);
         h.settle(1);
         assert_eq!(leaving_requested(&h.ctx), None);
+        // Asked of the queue itself, not through the gate's own list.
+        assert_eq!(commands::take_where(&h.ctx, |_| true), vec![]);
         assert!(!h.matrix.open, "a request opened the matrix mid-tour");
     }
 
@@ -1411,10 +1413,8 @@ mod tests {
         h.settle(3);
         h.key(Key::Escape);
         assert_eq!(current(&h.ctx), None);
-        assert_eq!(
-            h.ctx.data(|d| d.get_temp::<&str>(Id::new("tour_done"))),
-            Some("first_run")
-        );
+        let done = UiCommand::from(SettingsCommand::TourDone("first_run"));
+        assert!(commands::any_queued(&h.ctx, |c| *c == done));
 
         let mut h = ShellHarness::new(Vec2::new(1400.0, 900.0));
         start(&h.ctx, Tour::FirstRun);

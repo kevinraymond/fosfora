@@ -100,8 +100,7 @@ pub fn draw_status_bar(
                 RichText::new(format!("ERR: {err}")).size(SMALL_SIZE),
             );
             if ui.small_button("×").clicked() {
-                ui.ctx()
-                    .data_mut(|d| d.insert_temp(egui::Id::new("dismiss_shader_error"), true));
+                crate::commands::send(ui.ctx(), crate::commands::EffectCommand::DismissShaderError);
             }
         }
         // Preset loading indicator

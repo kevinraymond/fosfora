@@ -1,4 +1,5 @@
 use super::*;
+use crate::commands::{RecordingCommand, RecordingSetting};
 use crate::ui::shell::Workspace;
 use crate::ui::shell_harness::ShellHarness;
 use egui::{Pos2, Rect};
@@ -123,7 +124,7 @@ fn every_setting_has_a_page() {
     }
 }
 
-// Recording's button sends the request `main.rs` handles, and the page
+// Recording's button sends the command the app carries out, and the page
 // says what is running.
 #[test]
 fn record_sends_the_same_request() {
@@ -137,10 +138,8 @@ fn record_sends_the_same_request() {
     h.settle(2);
     let b = h.text_rect("●  Record").expect("a Record button");
     h.click(b.center());
-    let sent = h
-        .ctx
-        .data_mut(|d| d.remove_temp::<bool>(egui::Id::new("recording_toggle")));
-    assert_eq!(sent, Some(true));
+    let sent = crate::commands::take_where(&h.ctx, |_| true);
+    assert_eq!(sent, vec![RecordingCommand::Toggle.into()]);
 
     let rec = crate::ui::panels::recording_panel::RecordingInfo {
         recording: true,
@@ -152,6 +151,34 @@ fn record_sends_the_same_request() {
     h.settle(2);
     assert!(h.text_rect("Recording 01:24").is_some());
     assert!(h.text_rect("REC 01:24").is_some(), "the list says so too");
+}
+
+// A recording setting sends its new value, not an index into a list.
+#[test]
+fn a_recording_setting_sends_its_new_value() {
+    let mut h = setup(Vec2::new(1400.0, 900.0), Page::Outputs);
+    let info = crate::ui::panels::recording_panel::RecordingInfo {
+        ffmpeg_found: true,
+        ..Default::default()
+    };
+    assert!(info.config.record_audio, "the default records audio");
+    h.ctx
+        .data_mut(|d| d.insert_temp(egui::Id::new("recording_info"), info));
+    h.settle(2);
+    let audio = h
+        .text_rect("Record the audio input too")
+        .expect("the audio checkbox");
+    h.click(audio.center());
+    let mkv = crate::recording::types::Container::Mkv;
+    let label = h.text_rect(mkv.display_name()).expect("the MKV choice");
+    h.click(label.center());
+    assert_eq!(
+        crate::commands::take_where(&h.ctx, |_| true),
+        vec![
+            RecordingSetting::RecordAudio(false).into(),
+            RecordingSetting::Container(mkv).into(),
+        ]
+    );
 }
 
 // The switch says its state in words and by the knob's side, not by color.
@@ -282,10 +309,13 @@ fn the_ndi_switch_sends_the_same_request() {
         .find(|r| (r.center().y - title.center().y).abs() < 12.0)
         .expect("a switch on the NDI row");
     h.click(switch.center());
-    let sent = h
-        .ctx
-        .data_mut(|d| d.remove_temp::<bool>(egui::Id::new("ndi_set_enabled")));
-    assert_eq!(sent, Some(false), "a click on On turns it off");
+    assert_eq!(
+        crate::commands::take_where(&h.ctx, |_| true),
+        vec![
+            crate::commands::OutputCommand::SetEnabled(crate::commands::Stream::Ndi, false).into()
+        ],
+        "a click on On turns it off"
+    );
 }
 
 // Kevin's live check: four switches at On, two of them waiting, and the
